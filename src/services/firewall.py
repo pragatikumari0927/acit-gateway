@@ -6,8 +6,11 @@ sanitize(payload) -> (safe: bool, sanitized_or_none: dict | None, reason: str | 
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
+
+from opentelemetry import trace
 
 logger = logging.getLogger(__name__)
 
@@ -98,11 +101,12 @@ class PromptFirewall:
     """Deterministic Prompt Firewall (C4). Static validation + pattern detection + sanitisation."""
 
     def sanitize(self, payload: dict) -> tuple[bool, dict | None, str | None]:
-        if not isinstance(payload, dict):
-            logger.warning("idpi_detected: non-dict payload")
-            return False, None, "idpi_detected"
-        if _walk(payload):
-            logger.warning("idpi_detected")
+        if not isinstance(payload, dict) or _walk(payload):
+            event = {"event": "firewall.refusal", "reason_code": "idpi_detected"}
+            context = trace.get_current_span().get_span_context()
+            if context.is_valid:
+                event["trace_id"] = trace.format_trace_id(context.trace_id)
+            logger.warning(json.dumps(event))
             return False, None, "idpi_detected"
         cleaned = _sanitize(payload)
         return True, cleaned, None

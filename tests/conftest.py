@@ -11,6 +11,8 @@ os.environ.update(
     API_KEY="test_api_key",
     AUDIT_ADMIN_API_KEY="test_audit_admin_api_key",
     DATABASE_URL="sqlite:///:memory:",
+    METRICS_TOKEN="",
+    OTLP_TRACES_ENDPOINT="",
     MCP_ENABLED="false",
     CHAOS_ENABLED="false",
 )

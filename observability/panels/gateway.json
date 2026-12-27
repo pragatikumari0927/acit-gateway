@@ -1,0 +1,372 @@
+{
+  "uid": "acit-gateway",
+  "title": "ACIT Gateway · Checkout and recovery",
+  "description": "Signed checkout, payment notifications and order recovery. Counters reset when the Gateway process restarts. Rates and latency use the last 30 seconds.",
+  "tags": ["acit", "payments"],
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "time": {"from": "now-5m", "to": "now"},
+  "timezone": "browser",
+  "refresh": "5s",
+  "links": [
+    {
+      "type": "link",
+      "title": "Explore traces",
+      "icon": "external link",
+      "targetBlank": true,
+      "url": "http://127.0.0.1:16686/search?service=acit-gateway&lookback=1h&limit=20"
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Orders returned",
+      "type": "stat",
+      "description": "Successful checkout responses since process start. A recovered order is counted separately.",
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(acit_operations_total{job=\"acit\",operation=\"checkout\",outcome=\"allowed\"}) or vector(0)",
+          "legendFormat": "Orders returned",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "color": {"mode": "fixed", "fixedColor": "green"}},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Execution failures",
+      "type": "stat",
+      "description": "The Gateway could not confirm an order. A lost response can leave a reservation pending.",
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(acit_operations_total{job=\"acit\",operation=\"checkout\",outcome=\"executor_failure\"}) or vector(0)",
+          "legendFormat": "Execution failures",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "color": {"mode": "fixed", "fixedColor": "orange"}},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Orders recovered",
+      "type": "stat",
+      "description": "Missing order IDs recorded through reconciliation. Repeat lookups do not add to this count.",
+      "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(acit_operations_total{job=\"acit\",operation=\"reconcile\",outcome=\"reconciled\"}) or vector(0)",
+          "legendFormat": "Orders recovered",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "color": {"mode": "fixed", "fixedColor": "blue"}},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Duplicate deliveries",
+      "type": "stat",
+      "description": "Signed payment notifications already processed. These do not change payment state.",
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(acit_operations_total{job=\"acit\",operation=\"webhook\",outcome=\"already_processed\"}) or vector(0)",
+          "legendFormat": "Duplicate deliveries",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "color": {"mode": "fixed", "fixedColor": "purple"}},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Checkout outcomes",
+      "type": "bargauge",
+      "description": "Orders, refusals and failures by Gateway reason code, including those returned with HTTP 200.",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sort_desc(sum by (outcome) (acit_operations_total{job=\"acit\",operation=\"checkout\"}))",
+          "legendFormat": "{{outcome}}",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "min": 0, "color": {"mode": "palette-classic"}},
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "allowed"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}},
+              {"id": "displayName", "value": "Allowed"}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "order_already_requested"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}},
+              {"id": "displayName", "value": "Replay"}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "over_limit"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "yellow"}},
+              {"id": "displayName", "value": "Over limit"}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "idpi_detected"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}},
+              {"id": "displayName", "value": "Injection"}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "executor_failure"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}},
+              {"id": "displayName", "value": "Failure"}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "namePlacement": "left",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "sizing": "auto",
+        "text": {"titleSize": 12, "valueSize": 26}
+      }
+    },
+    {
+      "id": 6,
+      "title": "Verified payment notifications",
+      "type": "bargauge",
+      "description": "After signature verification. A retry asks the sender to deliver again, for example when an order is pending.",
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sort_desc(sum by (outcome) (acit_operations_total{job=\"acit\",operation=\"webhook\"}))",
+          "legendFormat": "{{outcome}}",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "min": 0, "color": {"mode": "palette-classic"}},
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "applied"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}},
+              {"id": "displayName", "value": "Applied"}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "already_processed"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}},
+              {"id": "displayName", "value": "Duplicate"}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "retry"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}},
+              {"id": "displayName", "value": "Retry"}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "not_applied"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}},
+              {"id": "displayName", "value": "Not applied"}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "namePlacement": "left",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "sizing": "auto",
+        "text": {"titleSize": 12, "valueSize": 26}
+      }
+    },
+    {
+      "id": 7,
+      "title": "HTTP requests by status",
+      "type": "timeseries",
+      "description": "Requests per second over 30 seconds. The demo deliberately returns a 503 for an early payment event.",
+      "gridPos": {"x": 0, "y": 11, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (rate(acit_http_requests_total{job=\"acit\"}[30s]))",
+          "legendFormat": "HTTP {{status}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "HTTP 200"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "HTTP 503"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 8,
+      "title": "Request latency · p95",
+      "type": "timeseries",
+      "description": "Estimated 95th percentile over 30 seconds using Gateway duration buckets. Includes local SDK simulation time.",
+      "gridPos": {"x": 12, "y": 11, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "acit-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(acit_http_request_duration_seconds_bucket{job=\"acit\",route=~\"/v1/envelopes|/v1/checkout/execute\"}[30s])))",
+          "legendFormat": "Checkout",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(acit_http_request_duration_seconds_bucket{job=\"acit\",route=~\"/v1/mandates/.*/reconcile\"}[30s])))",
+          "legendFormat": "Reconciliation",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(acit_http_request_duration_seconds_bucket{job=\"acit\",route=~\"/webhooks/razorpay\"}[30s])))",
+          "legendFormat": "Webhook",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Checkout"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Reconciliation"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Webhook"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    }
+  ]
+}

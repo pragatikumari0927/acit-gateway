@@ -35,6 +35,8 @@ def generate(path: Path) -> subprocess.CompletedProcess[str]:
             **os.environ,
             "CHAOS_FAILURE_RATE": "operator_invalid",
             "LOG_LEVEL": "",
+            "OTLP_TRACES_ENDPOINT": "operator_invalid",
+            "METRICS_TOKEN": "operator_merchant",
             "RAZORPAY_KEY_ID": "rzp_live_operator",
             "RAZORPAY_KEY_SECRET": "operator_secret",
             "RAZORPAY_WEBHOOK_SECRET": "operator_webhook",

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.routing import iter_route_contexts
 from pydantic import BaseModel, Field, ValidationError
 
 from src.api.dependencies import (
@@ -23,6 +24,14 @@ from src.api.routes import checkout as checkout_routes
 from src.api.routes import mandates as mandate_routes
 from src.config import settings
 from src.db.core import SchemaInitializer
+from src.observability import (
+    NO_AUTO_TELEMETRY,
+    ObserveRequests,
+    Operation,
+    metrics,
+    operation,
+    tracing,
+)
 from src.services.audit import AuditLogger
 from src.services.catalog import CatalogService
 from src.services.idempotency import IdempotencyStore
@@ -40,7 +49,8 @@ async def lifespan(app: FastAPI):
     try:
         await SchemaInitializer(engine).ensure()
         get_catalog()
-        yield
+        async with tracing(app):
+            yield
     finally:
         await reconciler.drain()
         get_vault.cache_clear()
@@ -101,7 +111,7 @@ def mcp_list_catalog_items(catalog: CatalogService, merchant_id: str) -> list[di
 
 def create_mcp_app() -> FastAPI:
     """Create MCP sub-application."""
-    mcp_app = FastAPI(title="ACIT MCP Server", version="1.0.0")
+    mcp_app = FastAPI(title="ACIT MCP Server", version="1.0.0", telemetry=NO_AUTO_TELEMETRY)
 
     @mcp_app.post("/", dependencies=[Depends(require_merchant)])
     async def mcp_endpoint(
@@ -194,22 +204,14 @@ app = FastAPI(
     description="Test-mode agentic payment bridge for Razorpay Buildathon",
     version="1.0.0",
     lifespan=lifespan,
+    telemetry=NO_AUTO_TELEMETRY,
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
 )
 
 
-@app.middleware("http")
-async def log_requests(request: Request, call_next):
-    """Log incoming requests."""
-    import time
-
-    start_time = time.time()
-    response = await call_next(request)
-    process_time = time.time() - start_time
-    response.headers["X-Process-Time"] = str(process_time)
-    return response
+app.get("/metrics", include_in_schema=False)(metrics)
 
 
 @app.get("/health")
@@ -271,13 +273,15 @@ async def razorpay_webhook(
 
     provider_id = request.headers.get("X-Razorpay-Event-Id")
     event_id = f"razorpay:{provider_id}" if provider_id else event_idempotency_key(payload)
-    result = await apply_verified_event(
-        store=store,
-        vault=vault,
-        audit=audit,
-        payload=payload,
-        event_id=event_id,
-    )
+    with operation(request, Operation.WEBHOOK) as finish:
+        result = await apply_verified_event(
+            store=store,
+            vault=vault,
+            audit=audit,
+            payload=payload,
+            event_id=event_id,
+        )
+        finish(result["status"])
     return Response(
         content=json.dumps(result),
         media_type="application/json",
@@ -301,7 +305,14 @@ for path in ("/v1/envelopes", "/v1/checkout/execute"):
 if settings.MCP_ENABLED:
     mcp_app = create_mcp_app()
     app.mount("/mcp", mcp_app)
-    print("MCP server mounted at /mcp")
+
+
+# Included APIRouters retain their original relative paths in scope["route"].
+# Resolve the complete templates once, without inspecting request URLs.
+app.add_middleware(
+    ObserveRequests,
+    routes={id(r.original_route): r.path for r in iter_route_contexts(app.routes) if r.path},
+)
 
 
 if __name__ == "__main__":
@@ -312,5 +323,6 @@ if __name__ == "__main__":
         host="127.0.0.1",
         port=8000,
         reload=True,
+        access_log=False,
         log_level=settings.LOG_LEVEL.lower(),
     )

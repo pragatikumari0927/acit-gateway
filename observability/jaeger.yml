@@ -1,0 +1,23 @@
+extensions:
+  jaeger_storage:
+    backends:
+      demo:
+        memory:
+          max_traces: 2048
+  jaeger_query:
+    storage:
+      traces: demo
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: demo
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [jaeger_storage_exporter]

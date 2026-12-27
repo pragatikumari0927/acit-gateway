@@ -20,7 +20,7 @@ from src.offline import OfflineOrders, offline_client
 from src.utils.crypto import generate_es256_keypair, sign_checkout
 
 _ASSETS = Path(__file__).with_name("static")
-_RECOVERY = "demo-1006"
+RECOVERY_RECEIPT = "demo-1006"
 
 
 async def run_scenarios(client: httpx.AsyncClient, provider: OfflineOrders) -> dict[str, Any]:
@@ -111,7 +111,7 @@ async def run_scenarios(client: httpx.AsyncClient, provider: OfflineOrders) -> d
 async def offline_export(directory: str) -> dict[str, Any]:
     """Start an isolated app and prohibit real SDK transport throughout its lifetime."""
     configure_offline(directory)
-    provider = OfflineOrders(lost_receipt=_RECOVERY)
+    provider = OfflineOrders(lost_receipt=RECOVERY_RECEIPT)
     async with offline_client(Path(directory) / "demo.db", provider) as client:
         return await run_scenarios(client, provider)
 

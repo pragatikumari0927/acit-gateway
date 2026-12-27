@@ -5,7 +5,7 @@ description = "ACIT Gateway — signed checkout and payment reconciliation for R
 readme = "docs/README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.125,<1",
+    "fastapi>=0.163.2,<1",
     "uvicorn[standard]==0.24.0",
     "pydantic>=2.9.0",
     "pydantic-settings==2.1.0",
@@ -20,6 +20,9 @@ dependencies = [
     "httpx==0.25.1",
     "authlib==1.9.10",
     "sqlmodel>=0.0.16",
+    "prometheus-client>=0.27,<1",
+    "opentelemetry-sdk>=1.46,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
 ]
 
 [project.optional-dependencies]

@@ -68,11 +68,15 @@ async def offline_client(
     from src.config import settings
 
     require(settings.RAZORPAY_KEY_ID == "rzp_test_offline", "Offline configuration required")
+    from src.api.dependencies import get_razorpay_client
     from src.main import app
 
+    # Intercept this SDK session only. The isolated telemetry demo also uses
+    # requests for OTLP, on a separate session with no provider credentials.
+    sdk: Any = get_razorpay_client()
     with (
         patch.object(settings, "DATABASE_URL", f"sqlite:///{database}"),
-        patch("requests.Session.send", new=provider.send),
+        patch.object(sdk.session, "send", new=provider.send),
     ):
         async with (
             app.router.lifespan_context(app),

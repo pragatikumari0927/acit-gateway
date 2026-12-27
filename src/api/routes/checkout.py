@@ -18,6 +18,7 @@ from src.api.dependencies import (
     require_merchant,
 )
 from src.models.proposal import CheckoutExecuteResult, PolicyResult, Proposal
+from src.observability import Operation, operation
 from src.services.audit import AuditLogger
 from src.services.checkout import run_execute
 from src.services.executor import LookupFailure, PaymentExecutor
@@ -57,6 +58,7 @@ async def propose(
 @router.post("/envelopes", response_model=CheckoutExecuteResult)
 @router.post("/checkout/execute", response_model=CheckoutExecuteResult)
 async def execute_checkout(
+    request: Request,
     body: CheckoutExecuteRequest,
     response: Response,
     bearer: HTTPAuthorizationCredentials | None = Security(HTTPBearer(auto_error=False)),
@@ -67,17 +69,19 @@ async def execute_checkout(
     audit: AuditLogger = Depends(get_audit),
 ) -> CheckoutExecuteResult:
     """HTTP adapter for run_execute. Fail closed: Refusal never calls Razorpay."""
-    result = await run_execute(
-        body.proposal,
-        token=bearer.credentials if bearer else None,
-        protocol=body.protocol,
-        envelope=body.envelope,
-        firewall=firewall,
-        vault=vault,
-        policy=policy,
-        executor=executor,
-        audit=audit,
-    )
+    with operation(request, Operation.CHECKOUT) as finish:
+        result = await run_execute(
+            body.proposal,
+            token=bearer.credentials if bearer else None,
+            protocol=body.protocol,
+            envelope=body.envelope,
+            firewall=firewall,
+            vault=vault,
+            policy=policy,
+            executor=executor,
+            audit=audit,
+        )
+        finish("allowed" if result.allowed else result.reason_code or "other")
     if result.reason_code == "invalid_signature":
         response.status_code = 401
         response.headers["WWW-Authenticate"] = "Bearer"
@@ -95,13 +99,19 @@ async def reconcile(
 ) -> ReconciliationResult:
     """Recover a missing Razorpay order ID. Legacy reservations require expected_order_id."""
     reconciler: OrderReconciler = request.app.state.reconciler
-    try:
-        return await reconciler.reconcile(mandate_id, expected_order_id, vault, executor, audit)
-    except LookupFailure as exc:
-        reason = str(exc)
-        code = {
-            "reservation_not_found": 404,
-            "invalid_provider_response": 502,
-            "provider_unavailable": 503,
-        }.get(reason, 409)
-        raise HTTPException(status_code=code, detail=reason) from None
+    with operation(request, Operation.RECONCILE) as finish:
+        try:
+            result = await reconciler.reconcile(
+                mandate_id, expected_order_id, vault, executor, audit
+            )
+            finish(result.status)
+            return result
+        except LookupFailure as exc:
+            finish("failed")
+            reason = str(exc)
+            code = {
+                "reservation_not_found": 404,
+                "invalid_provider_response": 502,
+                "provider_unavailable": 503,
+            }.get(reason, 409)
+            raise HTTPException(status_code=code, detail=reason) from None

@@ -171,7 +171,9 @@ def configure_offline(directory: str) -> None:
         DATABASE_URL=f"sqlite:///{Path(directory) / 'demo.db'}",
         CHAOS_ENABLED="false",
         CHAOS_FAILURE_RATE="0",
-        LOG_LEVEL="INFO",
+        LOG_LEVEL="WARNING",
+        METRICS_TOKEN="",  # nosec B106
+        OTLP_TRACES_ENDPOINT="",
         MCP_ENABLED="false",
     )
 

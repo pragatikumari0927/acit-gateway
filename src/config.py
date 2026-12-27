@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import AnyHttpUrl, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # MCP integration
     MCP_ENABLED: bool = Field(default=False, description="Enable MCP server")
 
+    # Empty values disable external telemetry, including in the offline CLIs.
+    METRICS_TOKEN: str = Field(default="", min_length=0, repr=False)
+    OTLP_TRACES_ENDPOINT: str = Field(default="", min_length=0)
+
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Log level")
 
@@ -56,6 +60,23 @@ class Settings(BaseSettings):
         """Keep full Audit export separate from ordinary Merchant access."""
         if self.API_KEY == self.AUDIT_ADMIN_API_KEY:
             raise ValueError("API_KEY and AUDIT_ADMIN_API_KEY must differ")
+        if self.METRICS_TOKEN:
+            if (
+                self.METRICS_TOKEN
+                in {
+                    self.API_KEY,
+                    self.AUDIT_ADMIN_API_KEY,
+                    self.RAZORPAY_KEY_SECRET,
+                    self.RAZORPAY_WEBHOOK_SECRET,
+                    self.RAZORPAY_KEY_ID,
+                }
+                or not self.METRICS_TOKEN.strip()
+            ):
+                raise ValueError("METRICS_TOKEN must be a separate scraper secret")
+        if self.OTLP_TRACES_ENDPOINT:
+            url = AnyHttpUrl(self.OTLP_TRACES_ENDPOINT)
+            if url.username or url.password or url.query or url.fragment:
+                raise ValueError("Use a collector URL without credentials, query or fragment")
         return self
 
 
