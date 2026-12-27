@@ -123,6 +123,26 @@ async def test_run_execute_allows_signed_request(ctx):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("on_retry", [False, True])
+async def test_expiry_while_waiting_for_dispatch_releases_unsent_order(ctx, monkeypatch, on_retry):
+    """The JWT is valid on receipt but expires before the worker can send."""
+    executor = ctx[4]
+    if on_retry:
+        executor.execute.side_effect = PreDispatchTimeout("chaos")
+    with monkeypatch.context() as patch:
+        clock = MagicMock()
+        clock.time.side_effect = [0, 2**32] if on_retry else [2**32]
+        patch.setattr("src.services.checkout.time", clock)
+        result = await _run(ctx)
+    assert not result.allowed
+    assert result.reason_code == "invalid_signature"
+    assert executor.execute.call_count == int(on_retry)
+    executor.execute.side_effect = None
+    assert (await _run(ctx)).allowed
+    assert [row.outcome for row in await ctx[1].get_chain("m-co-1")] == ["refusal", "ok"]
+
+
+@pytest.mark.asyncio
 async def test_run_execute_uses_parsed_mandate_from_envelope(ctx):
     result = await _run(ctx, protocol="ap2", envelope=_valid_envelope())
     assert result.allowed is True

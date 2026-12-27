@@ -10,6 +10,7 @@ import json
 import time
 from typing import Any
 
+from src.models.mandate import Mandate
 from src.models.proposal import CheckoutExecuteResult, Proposal
 from src.services.audit import AuditLogger
 from src.services.chaos import PreDispatchTimeout
@@ -20,6 +21,22 @@ from src.services.protocol_parser import ProtocolParseError, parse_envelope
 from src.services.vault import Vault, VaultError
 
 RETRY_BACKOFF_SECONDS = 0.05
+
+
+class _ExpiredBeforeDispatch(Exception):
+    """The worker has not sent anything, so releasing the reservation is safe."""
+
+
+def _dispatch(
+    executor: PaymentExecutor, mandate: Mandate, proposal: Proposal, expiry: int
+) -> dict[str, Any]:
+    # Policy, the SQLite writer lock and the worker queue can each take time.
+    now = time.time()
+    if now >= expiry:
+        raise _ExpiredBeforeDispatch("invalid_signature")
+    if now >= mandate.expires_at.timestamp():
+        raise _ExpiredBeforeDispatch("mandate_invalid")
+    return executor.execute(mandate, proposal)
 
 
 async def _refuse(
@@ -108,15 +125,15 @@ async def run_execute(
     retried = False
     try:
         try:
-            payment = await asyncio.to_thread(executor.execute, mandate, proposal)
+            payment = await asyncio.to_thread(_dispatch, executor, mandate, proposal, expiry)
         except PreDispatchTimeout:
             retried = True
             if retry_backoff_seconds > 0:
                 await asyncio.sleep(retry_backoff_seconds)
-            if time.time() >= expiry or not await vault.validate_mandate(mandate.mandate_id):
+            if not await vault.validate_mandate(mandate.mandate_id):
                 await vault.release_unsent_order(mandate.mandate_id)
                 return await _refuse(audit, proposal, "mandate_invalid", mandate.agent_id, True)
-            payment = await asyncio.to_thread(executor.execute, mandate, proposal)
+            payment = await asyncio.to_thread(_dispatch, executor, mandate, proposal, expiry)
         if (
             not isinstance(payment, dict)
             or not isinstance(payment.get("id"), str)
@@ -126,6 +143,9 @@ async def run_execute(
         ):
             raise ValueError("Invalid Razorpay order response")
         await vault.record_order(mandate.mandate_id, payment["id"])
+    except _ExpiredBeforeDispatch as exc:
+        await vault.release_unsent_order(mandate.mandate_id)
+        return await _refuse(audit, proposal, str(exc), mandate.agent_id, retried)
     except Exception as exc:
         if isinstance(exc, PreDispatchTimeout):
             await vault.release_unsent_order(mandate.mandate_id)
