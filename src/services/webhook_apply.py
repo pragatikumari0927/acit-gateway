@@ -66,6 +66,9 @@ async def apply_verified_event(
                 payment_id,
             )
         except VaultError as exc:
+            if exc.reason_code == "order_pending":
+                await session.rollback()
+                return {"status": "retry", "reason": exc.reason_code}
             return {"status": "not_applied", "reason": exc.reason_code}
 
         await audit.log_entry(

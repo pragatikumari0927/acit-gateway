@@ -526,6 +526,29 @@ def test_failed_apply_releases_claim_so_retry_can_apply(isolated_webhook_service
     assert asyncio.run(store.seen(event_id)) is True
 
 
+def test_capture_before_order_id_is_saved_can_be_retried(isolated_webhook_services):
+    import asyncio
+    from src.main import app
+
+    vault = isolated_webhook_services["vault"]
+    mandate = _mandate(mandate_id="man_early")
+    asyncio.run(vault.store_mandate(mandate))
+    asyncio.run(vault.reserve_order(mandate, 1000))
+    payload = _make_webhook_payload(order_id="order_early", payment_id="pay_early")
+    client = TestClient(app)
+    early = _post_signed(client, payload)
+    assert early.status_code == 503
+    assert early.json()["reason"] == "order_pending"
+    assert not asyncio.run(isolated_webhook_services["store"].seen("payment.captured:pay_early"))
+    assert asyncio.run(vault.get_mandate("man_early")).payment_status is None
+
+    asyncio.run(vault.record_order("man_early", "order_early"))
+    assert _post_signed(client, payload).json()["status"] == "applied"
+    assert _post_signed(client, payload).json()["status"] == "already_processed"
+    assert asyncio.run(vault.get_mandate("man_early")).payment_status == "captured"
+    assert len(asyncio.run(isolated_webhook_services["audit"].get_chain("man_early"))) == 1
+
+
 def test_provider_order_mapping_and_event_ids(isolated_webhook_services) -> None:
     """Razorpay payment IDs differ from order IDs and Mandate IDs."""
     import asyncio

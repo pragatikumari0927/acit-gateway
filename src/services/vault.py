@@ -153,6 +153,15 @@ class Vault:
         stmt = select(CheckoutRow).where(CheckoutRow.order_id == order_id)
         order = (await session.exec(stmt)).first()
         if order is None:
+            # A notification can beat record_order(). An amount match is only
+            # a reason to request redelivery, never authority to apply payment.
+            if isinstance(amount, int) and currency == "INR":
+                pending = select(CheckoutRow.mandate_id).where(
+                    col(CheckoutRow.order_id).is_(None),
+                    CheckoutRow.amount_paise == amount,
+                ).limit(1)
+                if (await session.exec(pending)).first() is not None:
+                    raise VaultError("order_pending")
             raise VaultError("mandate_not_found")
         if amount != order.amount_paise or currency != "INR":
             raise VaultError("order_mismatch")

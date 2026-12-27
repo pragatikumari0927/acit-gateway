@@ -276,7 +276,11 @@ async def razorpay_webhook(
         payload=payload,
         event_id=event_id,
     )
-    return Response(content=json.dumps(result), media_type="application/json")
+    return Response(
+        content=json.dumps(result),
+        media_type="application/json",
+        status_code=503 if result["status"] == "retry" else 200,
+    )
 
 
 app.include_router(catalog_routes.router, prefix="/v1")
