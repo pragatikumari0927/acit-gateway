@@ -40,9 +40,9 @@ flowchart TD
 ```
 
 - A unique Mandate ID reserves the attempt before contacting Razorpay. Parallel submissions and replays cannot start another order. The ID also serves as the provider receipt.
-- Only a confirmed pre-dispatch fault is retried once. Timeouts after dispatch, server errors and malformed responses leave the reservation in place. There is no distributed transaction with Razorpay. A process crash can require manual reconciliation against the receipt.
+- The worker checks the JWT and Mandate expiries immediately before each attempt. Only a confirmed pre-dispatch fault is retried once. Timeouts after dispatch, server errors and malformed responses leave the reservation in place. There is no distributed transaction with Razorpay. A process crash can require manual reconciliation against the receipt.
 - The gateway validates the order ID, amount and INR currency. The payment webhook looks up the locally recorded order, checks amount and currency, and ignores client-supplied notes for attribution.
-- The webhook handler authenticates the raw bytes before parsing. It uses the Razorpay event ID when available and otherwise the event type and payment ID. SQLite commits the event claim, payment state and Audit append together. If storage fails, a redelivery can retry. Captured payments cannot regress to failed.
+- The webhook handler authenticates the raw bytes before parsing. It uses the Razorpay event ID when available and otherwise the event type and payment ID. SQLite commits the event claim, payment state and Audit append together. If storage fails, a redelivery can retry. A missing order ID with a pending reservation for the same INR amount returns HTTP 503 and rolls back the claim. An unrelated event for the same amount may also be delayed. The amount alone can never authorize a payment update. Captured payments cannot regress to failed.
 - The HTTP checkout path creates an order only. A separate Razorpay test Checkout and a signed provider event confirm payment. The offline CLI simulates this external sequence.
 
 ## Audit and storage

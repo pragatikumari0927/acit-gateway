@@ -1,6 +1,6 @@
 # ACIT Gateway
 
-ACIT Gateway is a test-mode agentic commerce prototype built for the Razorpay AI Buildathon. It checks an Agent's ES256 signature, User-approved Mandate, Merchant Catalog and Guardrails before creating a Razorpay test order.
+ACIT Gateway is a FastAPI service for signed checkout with Razorpay test orders. It checks an Agent's ES256 signature, User-approved Mandate, Merchant Catalog and Guardrails before creating a Razorpay test order.
 
 After installing the wheel, run `python -m src.demo` in a fresh virtual environment. The demo uses a temporary database and simulates the external order response and payment notification. It exercises signed checkout, refusal, duplicate handling and audit verification without credentials. The first dependency installation needs network access.
 

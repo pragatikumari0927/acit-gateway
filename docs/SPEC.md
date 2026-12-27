@@ -6,9 +6,7 @@ The ACIT Gateway accepts a Protocol envelope from an Agent, verifies identity an
 
 It is the inbound test-mode bridge for agentic commerce.
 
-- Primary track: 01 (agentic commerce)
-- Secondary track: 02 (defense-only IDPI)
-- Tertiary track: 05 (infra)
+The original competition scope is recorded in the [project brief](PRD.md).
 
 All money uses integer paise. All times use timezone-aware UTC. Refusal with a reason_code is a successful, auditable outcome.
 
@@ -19,7 +17,7 @@ No LLM participates in any gate or Money action.
 ### 2.1 Functional Requirements
 
 - Parse AP2, TAP, P3P, and UAP Protocol envelopes into one canonical Mandate.
-- Register Agents and store Mandates with cryptographic proof (ES256 JWT).
+- Authenticate the Merchant when registering Agents and storing Mandates. Verify an ES256 JWT from the Agent at checkout.
 - Verify Mandate state: active, not expired, not revoked, not denylisted.
 - Sanitize raw envelopes for IDPI and tool poisoning using deterministic rules before parsing.
 - Enforce Guardrails on every Proposal against the Mandate and Catalog: amount, SKU allow-list, price match, discount bounds, no dark patterns.
@@ -35,7 +33,7 @@ No LLM participates in any gate or Money action.
 - Reproducible runs via Docker.
 - Verifiable audit chain on demand.
 - Small public service interfaces. Tests exercise seams, not private SQL or helpers.
-- Injected `db_path` (and later Razorpay client). No construction of infrastructure inside core services.
+- Injected `db_path` and Razorpay client. No construction of infrastructure inside core services.
 
 ## 3. Architecture
 
@@ -64,8 +62,8 @@ See `ARCHITECTURE.md` for Mermaid diagrams of flow, components, boundaries, and 
 - **C4 Prompt Firewall**: Deterministic IDPI sanitizer on raw input. No LLM.
 - **C5 Policy Engine / Guardrails**: Deterministic bounds, SKU, price, discount, and dark-pattern checks. Returns `PolicyResult`.
 - **C6 Audit Logger**: Append-only SQLite. SHA-256 hash chain. Every allow and every Refusal writes here.
-- **C7 Chaos**: Failure injection (timeout, 5xx, corrupt) against Razorpay adapter only. Graceful Refusal + Audit.
-- **C8 Dark-Pattern Tests**: Explicit tests for false urgency, invented discounts, confirm-shaming, "no means no".
+- **C7 Chaos**: Pre-dispatch timeout injection at the Razorpay adapter. Graceful Refusal + Audit.
+- **C8 Dark-Pattern Tests**: Check false urgency, invented discounts and confirm-shaming in each Proposal.
 
 ## 4. Data Models
 
@@ -143,6 +141,7 @@ The service runs on port 8000. Open `/docs` for the request schemas. The [execut
 - Merchant requests carry `X-API-Key` set to `API_KEY`. For full export, supply `AUDIT_ADMIN_API_KEY` instead. Both keys are private to trusted services. Agent callers must go through the Merchant backend.
 - Supply the Agent's compact ES256 JWT as `Authorization: Bearer <token>`. The header `kid` and subject `sub` both match the registered Agent ID. The integer `exp` is a Unix timestamp. The supplied signing helper caps the lifetime at five minutes or Mandate expiry, whichever comes first.
 - The `mandate` claim is the complete canonical `Mandate.authority()` object without server-managed payment fields. The `proposal` claim includes normalized defaults and the wire alias `copy`. For a Python Agent use `sign_checkout(mandate, proposal, private_pem)` from [crypto.py](../src/utils/crypto.py). The private key stays with the Agent.
+- Agent IDs start with an ASCII letter, digit, underscore or hyphen. Later characters may also include dots and colons. Each ID must fit in a single denylist URL segment.
 - Mandate IDs double as receipts. Use 1–40 ASCII letters, digits, hyphens or underscores. Store an offset-aware expiry and integer paise. Registrations are idempotent. Use a new ID to change a key or spending limit.
 - All four project Protocol mappings accept canonical fields and a limited set of aliases including `id`, `agent.id`, `maxAmount`, `skus` and `expiresAt`. Conflicting aliases are refused. This is a demonstration subset of the wire formats.
 - The INR order total must equal the sum of Catalog line amounts less the quoted discount, meet the 100-paise minimum and stay within the approved ceiling.
@@ -154,12 +153,14 @@ Checkout returns `mandate_id`, `allowed`, `reason_code`, `violations` and `payme
 
 Invalid Merchant keys return 401, insufficient export privileges return 403, and invalid request schemas return 422. These are HTTP errors before checkout evaluation. Replacing approved bounds or exporting a failed audit chain returns 409.
 
+A valid payment event that arrives before the order ID is stored may return HTTP 503 with `order_pending`. Its event ID remains available for redelivery. A saved order ID, exact amount and currency are required to apply a payment. A duplicate committed event returns `already_processed`.
+
 ## 6. Security
 
 - All external input starts untrusted. C4 Firewall is the sanitization boundary.
 - Agent identity: ES256 JWT. `kid` header equals `sub` claim equals registered `agent_id`. Public key from Vault only.
 - Mandate bounds and state enforced in Vault (C3) and Policy (C5).
-- Guardrails block false urgency, invented discounts, confirm-shaming, and post-refusal escalation.
+- Guardrails screen each Proposal for false urgency, invented discounts and confirm-shaming. The Merchant must explicitly revoke a Mandate or denylist the Agent to block future attempts. The Gateway does not track a User’s conversation.
 - Audit is append-only. No UPDATE or DELETE on the chain.
 - No LLM on Firewall, Vault, Guardrails, verification, Money action, or hashing.
 - OWASP agentic risks addressed: Agent Identity (ASI01), Indirect Prompt Injection (ASI02), Over-privileged Mandates (ASI03), Catalog integrity (ASI05), Logging (ASI06).
@@ -168,19 +169,8 @@ Invalid Merchant keys return 401, insufficient export privileges return 403, and
 
 - Language and stack: Python 3.11+, FastAPI, Pydantic v2, SQLite (direct or SQLAlchemy Core), PyJWT + cryptography (ES256), Razorpay SDK (test keys only).
 - Dependency injection: `db_path` supplied to Vault and Audit. Razorpay client injected at the execution seam.
-- Phases (strict order, each ends with green tests):
-  1. C1 Mandate + parser (AP2/TAP/P3P/UAP).
-  2. C3 Vault + ES256 + SQLite agents/mandates/denylist.
-  3. C2 Catalog + C4 Firewall.
-  4. C5 Policy/Guardrails + C6 Audit.
-  5. C6 Razorpay test-mode adapter.
-  6. C7 Chaos + C8 Dark-pattern tests.
-  7. Docs, video, submission.
-- Build: `pytest tests/unit -q` (and later integration/chaos) must pass after each phase.
-- Deep modules: small public seams. Tests hit interfaces.
-- Conventional commits. No remote push unless requested.
-
-See `PHASES.md`, `AGENTS.md`, `RULES.md`.
+- Verification spans unit, integration and chaos tests. See the [run guide](../README.md#verify-changes).
+- Development rules live in [AGENTS.md](AGENTS.md) and [RULES.md](RULES.md).
 
 ## 8. Acceptance Criteria
 
@@ -193,20 +183,6 @@ See `PHASES.md`, `AGENTS.md`, `RULES.md`.
 - No live Razorpay keys or real money paths exist.
 - No LLM calls on any gate or execution path.
 
-## 9. Success Metrics
+## 9. Scope
 
-- Bounded, gated, explainable Money actions for Track 01.
-- Honest defense-only IDPI Refusals for Track 02.
-- Verifiable hash-chained Audit that survives chaos.
-- Reproducible demo: one command to run, one command to test.
-- "What broke at 2 AM" incident note derived from an actual run in the repo.
-- Internal freeze 2026-09-04; Google Form submit 2026-09-05.
-
-## References
-
-- `CONTEXT.md` — ubiquitous language (read first)
-- `PRD.md`
-- `ARCHITECTURE.md`
-- `design.md`
-- `AGENTS.md`, `RULES.md`, `PHASES.md`
-- `adr/`
+The [original phases](PHASES.md) and [project brief](PRD.md) record the Buildathon requirements. For the current runtime, see the [architecture](ARCHITECTURE.md), [glossary](CONTEXT.md) and [architecture decisions](adr/).

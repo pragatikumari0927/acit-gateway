@@ -1,8 +1,14 @@
 # ACIT Gateway
 
-A Razorpay AI Buildathon prototype for agent-initiated commerce in **test mode**. A Merchant stores a User-approved spending limit. An Agent signs a specific cart with its ES256 key. The gateway either creates one Razorpay test order or returns a reason for refusing it.
+[![Tests and Docker](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml)
 
-The gateway makes every decision in deterministic Python. The Agent runs outside the gateway. No LLM, private signing key or card details enter the checkout service.
+**A checkout gateway for software agents, built with FastAPI, SQLite and Razorpay test mode.** A User approves ₹199 for one item. What happens if an Agent changes the price, submits twice, or loses the order response?
+
+ACIT checks the signed cart against the Merchant’s Catalog and the User’s spending limit. It reserves one order per Mandate before contacting Razorpay. A signed webhook confirms payment separately.
+
+The Agent runs outside the gateway and keeps its private signing key. Deterministic Python checks the request. The gateway handles no card details or live funds.
+
+[Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
 
 ## Run the demo
 
@@ -23,6 +29,18 @@ The first run downloads dependencies. The demo needs no Razorpay credentials or 
 | A signed capture notification, delivered twice | `applied`, then `already_processed` |
 
 The final line should read **Audit chain verified  5 events for this Mandate**. The duplicate notification adds no event.
+
+## Failure scenarios
+
+| What goes wrong | How the gateway responds | Test |
+| --- | --- | --- |
+| Two requests arrive together | A unique SQLite reservation lets one through | [Parallel checkout](tests/integration/test_routes.py) |
+| The Agent token expires in the queue | The worker refuses the request and releases the unused reservation | [Expiry at dispatch](tests/unit/test_checkout.py) |
+| The provider may have received a request | The reservation stays in place for manual reconciliation | [Ambiguous timeout](tests/unit/test_checkout.py) |
+| A capture arrives before the order ID is saved | A possible pending match requests redelivery. Only the exact saved ID can update payment state | [Early delivery](tests/integration/test_webhooks.py) |
+| An Audit write fails during capture | The payment update and event claim roll back together | [Atomic rollback](tests/integration/test_webhooks.py) |
+
+The [checkout repair notes](docs/MEMORY.md#27-december-2026--checkout-repair) explain why 144 passing tests missed a first-boot failure.
 
 ## Run against Razorpay test mode
 
@@ -59,8 +77,8 @@ The [API contract](docs/SPEC.md) describes the signed fields. The AP2, TAP, P3P 
 
 ```sh
 uv sync --locked --extra dev
-uv run --locked --extra dev pytest -q --cov=src
-uv run --locked --extra dev ruff check src tests
+uv run --locked --extra dev pytest -q --cov=src --cov-fail-under=80
+uv run --locked --extra dev ruff check src tests scripts/vocab_check.py
 uv run --locked --extra dev mypy src
 uv run --locked --extra dev bandit -q -r src
 uv run --locked python scripts/vocab_check.py
@@ -69,4 +87,4 @@ uv build
 
 The chaos tests interrupt the Razorpay adapter before dispatch. A confirmed pre-dispatch failure permits one retry. A lost network response could mean that the provider created the order. The gateway keeps the reservation in that case. Reconcile the receipt in the Razorpay test dashboard before authorizing another attempt.
 
-The [architecture](docs/ARCHITECTURE.md) explains the gates, SQLite transactions and audit limits. See [security guidance](SECURITY.md) for private reporting. This student project is independent of Razorpay and handles no live funds.
+The [architecture](docs/ARCHITECTURE.md) explains the gates, SQLite transactions and audit limits. See [security guidance](SECURITY.md) for private reporting. ACIT began as a project for the Razorpay AI Buildathon and continues as an independent student project.

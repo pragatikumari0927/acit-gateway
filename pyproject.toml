@@ -1,7 +1,7 @@
 [project]
 name = "acit-gateway"
 version = "1.0.0"
-description = "ACIT Gateway — test-mode agentic payment bridge (Razorpay Buildathon)"
+description = "ACIT Gateway — signed checkout and payment reconciliation for Razorpay test mode"
 readme = "docs/README.md"
 requires-python = ">=3.11"
 dependencies = [
