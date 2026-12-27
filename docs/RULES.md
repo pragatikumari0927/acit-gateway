@@ -4,7 +4,7 @@
 
 This is the short checklist referenced by AGENTS.md. **All agents (including Grok)** must follow these rules.
 
-Authoritative language: [CONTEXT.md](CONTEXT.md). Full agent instructions and phases: [AGENTS.md](AGENTS.md). Scope and guardrails: [PRD.md](PRD.md). Architecture: [ARCHITECTURE.md](ARCHITECTURE.md).
+Authoritative language: [CONTEXT.md](CONTEXT.md). Full agent instructions and checks: [AGENTS.md](AGENTS.md). Scope and guardrails: [PRD.md](PRD.md). Architecture: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Coding Standards
 
@@ -15,22 +15,22 @@ Authoritative language: [CONTEXT.md](CONTEXT.md). Full agent instructions and ph
 - No hard‑coded secrets; use environment variables.
 - Strictly follow vocabulary from CONTEXT.md (Mandate, Protocol envelope, Agent, User, Merchant, Customer, Vault, Firewall, IDPI, Guardrail, Catalog, Money action, Audit event, Refusal). Do not invent synonyms. `InternalMandate` is an alias of `Mandate`.
 - Pydantic v2 models at all seams; no untyped dicts as Mandates.
-- Deep services with small public interfaces. Inject `db_path` (and later Razorpay clients). Never construct SQLite or Razorpay inside parser, policy, firewall, etc.
-- Parser checks structure only. Vault checks identity, TTL, revocation, and denylist. Guardrails / policy come later.
+- Deep services with small public interfaces. Inject `db_path` and Razorpay clients. Never construct SQLite or Razorpay inside parser, policy, firewall, etc.
+- Parser checks structure only. Vault checks identity, TTL, revocation, and denylist. Policy checks the Proposal against the Mandate and Catalog.
 - Money actions are gated: no Razorpay call unless Firewall, parser, Vault, and Guardrails all pass.
 - Every terminal path (allow or Refusal) writes an Audit event.
 - No LLM on the runtime path for Firewall, Vault, Guardrails, Mandate verification, Money actions, or audit hashing (ADR-0002). Agents are clients.
-- Follow build phases in PHASES.md strictly. Do not skip ahead.
+- Use PHASES.md as the historical plan. Check current behavior against the code and tests.
 
 ## Testing Rules
 
 - Unit tests for every component (80%+ coverage).
 - Integration tests for Razorpay API (use test‑mode only).
 - Chaos tests with injected failures (only at the Razorpay adapter).
-- Dark‑pattern tests (must pass before submission).
+- Run dark-pattern tests on every policy change.
 - Unit tests hit service public interfaces only, not SQL rows or private helpers.
 - Refusal (with `reason_code`) is a coded success outcome, not a bare exception or error.
-- `pytest tests/unit -q` (and later integration/chaos) must be green at the end of each phase.
+- `uv run --locked --extra dev pytest -q` must pass across unit, integration and chaos tests.
 - Poisoned Protocol envelope → Refusal + Audit. Over-limit/expired Mandate → Refusal + Audit. Audit chain must verify.
 
 ## Security Rules
@@ -52,15 +52,16 @@ Authoritative language: [CONTEXT.md](CONTEXT.md). Full agent instructions and ph
 
 ## Dark Pattern Prohibition
 
-These are non-negotiable Merchant Guardrails enforced before any Money action (see CONTEXT.md definition of Guardrail and PRD):
+Policy screens each Proposal for the following patterns.
 
 - No false urgency messages.
 - No invented discounts.
 - No confirm‑shaming.
-- "No means no" — never escalate after a customer denies.
+
+The Merchant is responsible for respecting an explicit refusal across conversations and revoking withdrawn authority. The Gateway checks revocation on subsequent requests.
 
 "Guardrail" is the correct term for merchant policy. Do not confuse with "Firewall" (IDPI sanitization only).
 
 ---
 
-Additional details live in AGENTS.md (Coding rules + Build phases) and the ADRs. When in doubt, the source of truth is the combination of AGENTS.md + CONTEXT.md + this RULES.md.
+Additional details live in AGENTS.md (Change discipline) and the ADRs. When in doubt, the source of truth is the combination of AGENTS.md + CONTEXT.md + this RULES.md.

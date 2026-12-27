@@ -1,4 +1,6 @@
-# PHASES
+# Buildathon plan (historical)
+
+The competition has ended. Unchecked submission items below are historical, not active tasks. For current work, see [the contributor guide](AGENTS.md).
 
 **ACIT Gateway — 10-day build plan (26 August – 4 September 2026)**
 
