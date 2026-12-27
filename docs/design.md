@@ -2,7 +2,7 @@
 
 Detailed contracts for C1–C8. Request path and component map: [`ARCHITECTURE.md`](ARCHITECTURE.md). Glossary: [`CONTEXT.md`](CONTEXT.md).
 
-**Implemented today:** C1 Mandate/parser, C3 Vault/ES256. Snippets marked *intended* are the interfaces later phases must implement — do not treat them as shipping code.
+> This document preserves the original design sketches. For the running API, signature fields and retry behavior, use [SPEC.md](SPEC.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 `InternalMandate` is an alias of **Mandate**. `AuditEntry` is the class name for an **Audit event**. A **Proposal** is the Agent’s proposed Money action (lines, quoted price, copy) evaluated *against* a Mandate — not a second Mandate.
 

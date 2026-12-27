@@ -23,7 +23,7 @@ No LLM participates in any gate or Money action.
 - Verify Mandate state: active, not expired, not revoked, not denylisted.
 - Sanitize raw envelopes for IDPI and tool poisoning using deterministic rules before parsing.
 - Enforce Guardrails on every Proposal against the Mandate and Catalog: amount, SKU allow-list, price match, discount bounds, no dark patterns.
-- Execute only test-mode Razorpay Orders and Payments after all gates pass.
+- Create only Razorpay test orders after all gates pass. Reconcile signed payment events separately.
 - Append an AuditEntry on every terminal path (allow or Refusal). The chain uses `hash = sha256(prev_hash || payload_json)`.
 - Expose Catalog, health, envelope submission, and Audit query endpoints.
 - Support revocation and denylist for Agents and Mandates.
@@ -113,37 +113,46 @@ Mandate is the single canonical spend authority object. Parser, Vault, Policy, M
 - `AgentIdentity`: agent_id, public_key_pem, created_at.
 - `ValidationResult`: gate, allowed, reason_code.
 - `PolicyResult`: mandate_id, allowed, reason_code, violations.
-- `AuditEntry`: event_id, gate, reason_code, payload_json, prev_hash, hash, created_at.
+- `AuditEntry`: entry_id, timestamp, agent_id, mandate_id, action, outcome, metadata_json, previous_hash, entry_hash and optional request and response hashes.
 
 All models are Pydantic v2. No untyped dicts stand in for Mandate.
 
-## 5. API
+## 5. HTTP contract
 
-Credentials:
+The service runs on port 8000. Open `/docs` for the request schemas. The [executable example](../src/demo.py) runs all checkout stages with fresh keys.
 
-- `X-API-Key`: Merchant / operator (from `.env`).
-- `X-API-Key` set to `AUDIT_ADMIN_API_KEY`: Operator credential carrying the server-assigned
-  `audit:admin` scope for full Audit export.
-- `Authorization: Bearer <jwt>`: Agent identity on spend paths.
+| Method | Path | Credentials | Purpose |
+| --- | --- | --- | --- |
+| GET | `/health` | Public | Liveness, returns `status: healthy` |
+| GET | `/v1/catalog`, `/v1/catalog/{sku}` | Merchant | Supply `merchant_id` as a query parameter |
+| POST | `/v1/agents` | Merchant | Register `agent_id` and P-256 `public_key_pem` |
+| POST | `/v1/agents/{agent_id}/denylist` | Merchant | Block the Agent |
+| POST | `/v1/mandates/store` | Merchant | Persist approved Mandate bounds |
+| POST | `/v1/mandates/validate`, `/v1/mandates/revoke` | Merchant | Submit an object containing `mandate_id` |
+| GET | `/v1/mandates/{mandate_id}` | Merchant | Read bounds and subsequent payment state |
+| POST | `/v1/checkout/propose` | Merchant | Evaluate a Proposal without submitting an order |
+| POST | `/v1/envelopes`, `/v1/checkout/execute` | Merchant and Agent | Send `protocol`, `envelope` and `proposal` |
+| GET | `/v1/audit/mandate/{mandate_id}` | Merchant | Read a Mandate's entries without global verification |
+| GET | `/v1/audit?mandate_id=…` | Merchant | Verify the global chain and filter its entries |
+| GET | `/v1/audit`, `/v1/audit/export` | Audit admin | Export verified full chain |
+| POST | `/webhooks/razorpay` | Razorpay signature | Apply test payment events |
+| POST | `/mcp/` | Merchant | Optional JSON-RPC Catalog tool when MCP is enabled |
 
-Error convention:
+### Signing and credentials
 
-- 401/400 for auth or schema problems.
-- 200 with `allowed: false` + `reason_code` for domain Refusals.
-- Every terminal response is auditable.
+- Merchant requests carry `X-API-Key` set to `API_KEY`. For full export, supply `AUDIT_ADMIN_API_KEY` instead. Both keys are private to trusted services. Agent callers must go through the Merchant backend.
+- Supply the Agent's compact ES256 JWT as `Authorization: Bearer <token>`. The header `kid` and subject `sub` both match the registered Agent ID. The integer `exp` is a Unix timestamp. The supplied signing helper caps the lifetime at five minutes or Mandate expiry, whichever comes first.
+- The `mandate` claim is the complete canonical `Mandate.authority()` object without server-managed payment fields. The `proposal` claim includes normalized defaults and the wire alias `copy`. For a Python Agent use `sign_checkout(mandate, proposal, private_pem)` from [crypto.py](../src/utils/crypto.py). The private key stays with the Agent.
+- Mandate IDs double as receipts. Use 1–40 ASCII letters, digits, hyphens or underscores. Store an offset-aware expiry and integer paise. Registrations are idempotent. Use a new ID to change a key or spending limit.
+- All four project Protocol mappings accept canonical fields and a limited set of aliases including `id`, `agent.id`, `maxAmount`, `skus` and `expiresAt`. Conflicting aliases are refused. This is a demonstration subset of the wire formats.
+- The INR order total must equal the sum of Catalog line amounts less the quoted discount, meet the 100-paise minimum and stay within the approved ceiling.
+- Razorpay signs the raw webhook body with the webhook secret. See [Orders](https://razorpay.com/docs/api/orders/create/) and [webhook verification](https://razorpay.com/docs/webhooks/validate-test/).
 
-Endpoints (reference):
+### Results
 
-| Method | Path              | Auth              | Purpose                              | Success response |
-|--------|-------------------|-------------------|--------------------------------------|------------------|
-| GET    | /health           | none              | Liveness                             | `{ "status": "ok" }` |
-| GET    | /v1/catalog       | API key           | Agent-readable offers                | `{ "items": CatalogItem[] }` |
-| POST   | /v1/agents        | API key           | Register Agent public key            | `{ "agent_id": "..." }` |
-| POST   | /v1/envelopes     | API key + JWT     | Submit Protocol envelope + Proposal  | `{ "allowed": bool, "reason_code": str|null, "mandate_id": str|null, "payment": {...}|null, "validation": [...] }` |
-| GET    | /v1/audit         | API key           | Query Audit chain (optionally by mandate_id) | `{ "entries": AuditEntry[], "chain_ok": bool }` |
-| GET    | /v1/audit/export  | API key + `audit:admin` scope | Export the verified full Audit chain | `{ "entries": AuditEntry[], "chain_ok": true }` |
+Checkout returns `mandate_id`, `allowed`, `reason_code`, `violations` and `payment`. On success `payment.id` is the Razorpay **order** ID. The later webhook records the payment ID. Domain Refusals return HTTP 200 with `allowed: false`. Invalid Agent credentials return 401 and an audited `invalid_signature` result.
 
-See `design.md` for request/response shapes and `EnvelopeRequest` / `EnvelopeResponse`.
+Invalid Merchant keys return 401, insufficient export privileges return 403, and invalid request schemas return 422. These are HTTP errors before checkout evaluation. Replacing approved bounds or exporting a failed audit chain returns 409.
 
 ## 6. Security
 
@@ -179,7 +188,7 @@ See `PHASES.md`, `AGENTS.md`, `RULES.md`.
 - `pytest tests/unit tests/integration tests/chaos -q` is green.
 - Poisoned Protocol envelope → Refusal with `idpi_detected` + Audit event.
 - Over-limit, expired, SKU-not-allowed, or revoked Mandate → Refusal + Audit event.
-- Valid bounded Proposal inside Mandate + Catalog → Razorpay test-mode order/payment ids present in response and Audit.
+- A valid bounded Proposal produces a test-mode order ID in the response and Audit. A verified payment event adds the payment ID to Audit.
 - Audit chain verifies: each hash equals `sha256(prev_hash || payload_json)`. Genesis uses 64 zeros.
 - No live Razorpay keys or real money paths exist.
 - No LLM calls on any gate or execution path.

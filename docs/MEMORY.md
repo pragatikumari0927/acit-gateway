@@ -57,3 +57,11 @@ Ground truth at commit `5e7719b` (`main`). Working tree dirty (execute pipeline 
 - FastAPI `Annotated[X, Depends()]` migration — B008 ignored in `[tool.ruff.lint]` until then.
 - Dirty local `uv.lock` (SQLModel restage) — do not mix into CI PR.
 - Dependabot volume — Phase 2.
+
+## 27 December 2026 · Checkout repair
+
+A clean install exposed two problems missed by 144 passing tests. Starting with no data directory stopped SQLite from opening its file. The pinned Razorpay SDK also failed to import because it required `pkg_resources`. The earlier HTTP tests skipped lifespan and replaced the entire executor. SQLite initialization now creates its parent, and the demo checks the installed SDK at the HTTP transport boundary.
+
+The API now requires the Merchant credential. Spending also requires a registered ES256 Agent and a signed Mandate and Proposal. A durable reservation limits each Mandate to one order. Only confirmed pre-dispatch failures may be retried. The order ID links later signed payment events to the correct Mandate. Webhook claims, state changes and Audit append share one transaction.
+
+Use [the run guide](../README.md) for current commands. The offline demo does not need an account. A real Razorpay test order, browser payment and external webhook delivery require test credentials and an accessible webhook endpoint.
