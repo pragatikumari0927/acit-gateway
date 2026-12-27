@@ -57,6 +57,14 @@ A standalone append takes the SQLite write lock before reading the tail. A webho
 
 Verified reads check the same snapshot they return. A broken link or changed field returns HTTP 409. This is a tamper-evident local log. With no external checkpoint it cannot prove that a tail was never removed or the entire database replaced.
 
+## Offline transaction explorer
+
+The [dashboard command](../src/dashboard.py) starts an isolated FastAPI app with temporary credentials and SQLite. It submits signed Proposals, intercepts the installed SDK at its HTTP transport, simulates payment notifications and reads the full verified Audit export. The command removes the temporary database and embeds the export in a standalone HTML file. There is no dashboard route on the Gateway.
+
+The [viewer](../src/static/dashboard.js) recomputes the hash of every entry in insertion order with Web Crypto. It checks each link from genesis before grouping or filtering entries. A failed import clears the displayed rows. The check establishes internal consistency only. It cannot authenticate the file or detect removal of its tail without an independent checkpoint.
+
+The summary covers the entire export. Each row groups the events for one Mandate. A later Refusal cannot erase a matching payment. An order ID without a payment event is pending. Incomplete legacy records can require review. A dash means the amount cannot be established. The captured value uses only matched INR payments and is unavailable if a capture cannot be attributed. Never share a private Audit export in a public report.
+
 ## Development references
 
 - [Run the demo and server](../README.md)

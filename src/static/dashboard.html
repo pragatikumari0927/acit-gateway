@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; script-src 'sha256-__SCRIPT_HASH__'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Transaction explorer · ACIT Gateway</title>
+<style>__CSS__</style>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 21 6v6c0 5-5 8-9 10-4-2-9-5-9-10V6Z"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="open" viewBox="0 0 24 24"><path d="M3 18V5h6l2 3h9v3M2 20h17l3-9H5Z"/></symbol>
+  <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+  <symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></symbol>
+  <symbol id="recover" viewBox="0 0 24 24"><path d="M3 5v6h6M4 10a8.5 8.5 0 1 1 1 7"/><path d="m9 13 2 2 5-5"/></symbol>
+  <symbol id="orders" viewBox="0 0 24 24"><path d="M4 3h16v19l-4-3-4 3-4-3-4 3ZM8 8h8M8 13h5"/></symbol>
+  <symbol id="wallet" viewBox="0 0 24 24"><path d="M20 10V6H5a2 2 0 0 1 0-4h12v4M3 4v14a2 2 0 0 0 2 2h15v-4M21 10h-6a3 3 0 0 0 0 6h6ZM16 13h.3"/></symbol>
+</svg>
+<header>
+  <div class="wrap bar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 40 36" aria-hidden="true"><path d="M1 32 16 4h8L9 32Z" fill="#51dfb5"/><path d="m25.5 8 13 24H30L21.4 16Z" fill="#fff"/><path d="m19.8 19 6.8 13H13Z" fill="#51dfb5"/></svg>
+      ACIT <span>Gateway</span>
+    </div>
+    <span id="source">Offline demo</span>
+    <div class="tools">
+      <button id="reset" hidden>Load demo</button>
+      <button id="open-file" title="Read a full audit export on this device"><svg><use href="#open"/></svg>Open export</button>
+      <input hidden id="upload" type="file" accept=".json,application/json">
+      <button id="save-file" disabled><svg><use href="#save"/></svg>Save JSON</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="heading">
+    <div><h1>Transaction explorer</h1>
+      <p id="description">Signed checkout decisions with simulated Razorpay orders and payment events.</p>
+    </div>
+    <time id="date"></time>
+  </div>
+  <noscript>Enable JavaScript in a local browser to inspect the audit chain.</noscript>
+  <p id="error" role="alert" hidden></p>
+  <div id="app" hidden>
+    <section class="stats" aria-label="Full export totals">
+      <div><svg class="green"><use href="#wallet"/></svg><div>Captured value<strong id="total"></strong></div></div>
+      <div><svg class="blue"><use href="#orders"/></svg><div>Orders recorded<strong id="orders-count"></strong></div></div>
+      <div><svg class="red"><use href="#stop"/></svg><div>Refusal events<strong id="refusals"></strong></div></div>
+      <button id="integrity" aria-label="Chain verified" aria-describedby="chain-text" aria-haspopup="dialog">
+        <span><svg><use href="#shield"/></svg>Chain verified <svg><use href="#chevron"/></svg></span>
+        <span id="links" aria-hidden="true"></span>
+        <span id="chain-text"></span>
+      </button>
+    </section>
+    <div class="workspace">
+      <section class="panel list" aria-labelledby="list-heading">
+        <div class="paneltop"><h2 id="list-heading">Mandates</h2><span id="count" aria-live="polite"></span></div>
+        <div class="controls">
+          <label class="search"><svg><use href="#find"/></svg><input type="search" id="query" placeholder="Search ID, agent or reason" aria-label="Search mandates"></label>
+          <select id="filter" aria-label="Filter by status">
+            <option value="">All statuses</option>
+          </select>
+        </div>
+        <div class="columns" aria-hidden="true"><span>Mandate</span><span>Order amount</span><span>Status</span><span></span></div>
+        <div id="rows"></div>
+        <button id="clear" hidden>Clear filters</button>
+      </section>
+      <section class="panel inspector" aria-label="Selected mandate">
+        <div class="paneltop"><h2 id="trail-heading" tabindex="-1" aria-labelledby="trail-heading selected">Audit trail</h2><span id="selected"></span></div>
+        <div id="detail"></div>
+        <button id="back">Back to mandates</button>
+      </section>
+    </div>
+  </div>
+  <footer>Read-only snapshot. Files stay on this device. Amounts are in INR. Times are in UTC.</footer>
+</main>
+<dialog aria-labelledby="verify-title" id="modal">
+  <form method="dialog"><button aria-label="Close"><svg><use href="#cross"/></svg></button></form>
+  <h2 id="verify-title">Audit integrity</h2>
+  <p id="result" role="status"></p>
+  <p>The browser checks each event against its SHA-256 hash and the hash of the previous event. A consistent chain cannot prove who created it or whether the last entries were removed.</p>
+  <details><summary>Last verified hash</summary><pre id="tail"></pre></details>
+  <p>Change the first outcome in a temporary copy to see how the check responds. Your data stays intact.</p>
+  <button id="change">Test a change</button>
+</dialog>
+<script id="snapshot" type="application/json">__DATA__</script>
+<script>__JS__</script>
+</body>
+</html>
