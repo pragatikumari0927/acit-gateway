@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import literal_column
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -20,6 +21,8 @@ from src.db.core import make_engine
 from src.db.models import AuditRow
 
 GENESIS_HASH = "0" * 64
+# The chain follows append order, even for tied timestamps or a clock rollback.
+_APPEND_ORDER = literal_column("rowid")
 
 
 def _canonical_fields(entry: dict[str, Any]) -> str:
@@ -59,11 +62,12 @@ class AuditLogger:
         from sqlmodel import SQLModel
 
         async with self.engine.begin() as conn:
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
             await conn.run_sync(SQLModel.metadata.create_all)
         self._schema_initialized = True
 
     async def _last_entry_hash(self, session: AsyncSession) -> str:
-        stmt = select(AuditRow).order_by(AuditRow.timestamp.desc(), AuditRow.entry_id.desc())
+        stmt = select(AuditRow).order_by(_APPEND_ORDER.desc()).limit(1)
         row = (await session.exec(stmt)).first()
         if row is None:
             return GENESIS_HASH
@@ -77,6 +81,9 @@ class AuditLogger:
         """
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
+            # Reserve the SQLite writer before reading the tail across workers.
+            conn = await session.connection()
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
             entry_id = entry.get("entry_id") or str(uuid.uuid4())
             timestamp = entry.get("timestamp") or datetime.now(UTC).isoformat()
             previous_hash = await self._last_entry_hash(session)
@@ -97,29 +104,15 @@ class AuditLogger:
             await session.commit()
         return entry_id
 
-    async def verify_chain(self) -> bool:
-        """Recompute every entry_hash; assert each matches stored and chains to previous."""
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
-            stmt = select(AuditRow).order_by(AuditRow.timestamp.asc(), AuditRow.entry_id.asc())
-            rows = (await session.exec(stmt)).all()
+    async def verify_chain(self, rows: list[AuditRow] | None = None) -> bool:
+        """Verify exactly the snapshot returned to an exporter, or fetch one."""
+        if rows is None:
+            rows = await self.get_full_chain()
         expected_prev = GENESIS_HASH
         for row in rows:
-            record = {
-                "entry_id": row.entry_id,
-                "timestamp": row.timestamp,
-                "agent_id": row.agent_id,
-                "mandate_id": row.mandate_id,
-                "action": row.action,
-                "outcome": row.outcome,
-                "request_hash": row.request_hash,
-                "response_hash": row.response_hash,
-                "metadata_json": row.metadata_json,
-                "previous_hash": row.previous_hash,
-            }
             if row.previous_hash != expected_prev:
                 return False
-            if _compute_entry_hash(record) != row.entry_hash:
+            if _compute_entry_hash(row.model_dump()) != row.entry_hash:
                 return False
             expected_prev = row.entry_hash
         return True
@@ -128,7 +121,7 @@ class AuditLogger:
         """Return the complete Audit chain, oldest first."""
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            stmt = select(AuditRow).order_by(AuditRow.timestamp.asc(), AuditRow.entry_id.asc())
+            stmt = select(AuditRow).order_by(_APPEND_ORDER)
             return list((await session.exec(stmt)).all())
 
     async def get_chain(self, mandate_id: str) -> list[AuditRow]:
@@ -141,6 +134,6 @@ class AuditLogger:
             stmt = (
                 select(AuditRow)
                 .where(AuditRow.mandate_id == mandate_id)
-                .order_by(AuditRow.timestamp.asc(), AuditRow.entry_id.asc())
+                .order_by(_APPEND_ORDER)
             )
             return list((await session.exec(stmt)).all())

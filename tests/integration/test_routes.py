@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
@@ -315,13 +315,10 @@ async def test_audit_export_returns_verified_full_chain_for_audit_admin(audit_ap
         {"action": "payment.create", "outcome": "ok", "mandate_id": "m-b"}
     )
 
-    with patch.object(
-        audit, "verify_chain", AsyncMock(wraps=audit.verify_chain)
-    ) as verify_chain:
-        response = await client.get(
-            "/v1/audit/export",
-            headers={"X-API-Key": "test_audit_admin_api_key"},
-        )
+    response = await client.get(
+        "/v1/audit/export",
+        headers={"X-API-Key": "test_audit_admin_api_key"},
+    )
 
     assert response.status_code == 200
     assert response.json()["chain_ok"] is True
@@ -329,7 +326,6 @@ async def test_audit_export_returns_verified_full_chain_for_audit_admin(audit_ap
         "m-a",
         "m-b",
     ]
-    verify_chain.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

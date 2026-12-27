@@ -44,10 +44,10 @@ async def audit_export(
     audit: AuditLogger = Depends(get_audit),
 ) -> dict[str, bool | list[AuditEntry]]:
     """Return the verified full Audit chain to an audit-admin operator."""
-    if not await audit.verify_chain():
+    rows = await audit.get_full_chain()
+    if not await audit.verify_chain(rows):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Audit chain verification failed",
         )
-    rows = await audit.get_full_chain()
     return {"chain_ok": True, "entries": [_to_audit_entry(row) for row in rows]}
