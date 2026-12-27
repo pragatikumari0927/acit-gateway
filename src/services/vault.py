@@ -9,7 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlmodel import select
+from sqlalchemy.dialects.sqlite import insert
+from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.core import make_engine
@@ -45,40 +46,40 @@ class Vault:
         self._schema_initialized = True
 
     async def register_agent(self, agent_id: str, public_key_pem: str) -> None:
+        """Register once. A retry must never replace a different public key."""
         await self._ensure_schema_once()
-        now = datetime.now(UTC).isoformat()
         async with AsyncSession(self.engine) as session:
-            existing = await session.get(AgentRow, agent_id)
-            if existing:
-                existing.public_key_pem = public_key_pem
-                existing.created_at = now
-            else:
-                session.add(AgentRow(agent_id=agent_id, public_key_pem=public_key_pem, created_at=now))
+            await session.exec(insert(AgentRow).values(
+                agent_id=agent_id, public_key_pem=public_key_pem,
+                created_at=datetime.now(UTC).isoformat(),
+            ).on_conflict_do_nothing())
+            agent = await session.get(AgentRow, agent_id)
+            if agent is None or agent.public_key_pem != public_key_pem:
+                raise VaultError("agent_key_conflict")
             await session.commit()
 
-    async def store_mandate(self, mandate: Mandate) -> None:
+    async def has_agent(self, agent_id: str) -> bool:
+        """Check registration before accepting a Merchant's Mandate."""
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            existing = await session.get(MandateRow, mandate.mandate_id)
-            if existing and existing.revoked:
+            return await session.get(AgentRow, agent_id) is not None
+
+    async def store_mandate(self, mandate: Mandate) -> None:
+        """Store immutable authority. Payment state belongs to the webhook only."""
+        if mandate.payment_status is not None or mandate.last_payment_id is not None:
+            raise VaultError("invalid_payment_state")
+        await self._ensure_schema_once()
+        async with AsyncSession(self.engine) as session:
+            await session.exec(insert(MandateRow).values(
+                mandate_id=mandate.mandate_id, agent_id=mandate.agent_id,
+                payload=mandate.model_dump_json(), expires_at=mandate.expires_at.isoformat(),
+                revoked=0,
+            ).on_conflict_do_nothing())
+            row = await session.get(MandateRow, mandate.mandate_id)
+            if row is None or row.revoked:
                 raise VaultError("mandate_revoked")
-            payload = mandate.model_dump_json()
-            exp = mandate.expires_at.isoformat()
-            if existing:
-                existing.agent_id = mandate.agent_id
-                existing.payload = payload
-                existing.expires_at = exp
-                existing.revoked = 0
-            else:
-                session.add(
-                    MandateRow(
-                        mandate_id=mandate.mandate_id,
-                        agent_id=mandate.agent_id,
-                        payload=payload,
-                        expires_at=exp,
-                        revoked=0,
-                    )
-                )
+            if Mandate.model_validate_json(row.payload).authority() != mandate.authority():
+                raise VaultError("mandate_conflict")
             await session.commit()
 
     async def apply_payment_update(
@@ -140,12 +141,12 @@ class Vault:
                 select(
                     MandateRow.expires_at,
                     MandateRow.revoked,
-                    DenylistRow.agent_id.is_not(None).label("denied"),
+                    col(DenylistRow.agent_id).is_not(None).label("denied"),
                 )
                 .where(MandateRow.mandate_id == mandate_id)
-                .outerjoin(DenylistRow, MandateRow.agent_id == DenylistRow.agent_id)
+                .outerjoin(DenylistRow, col(MandateRow.agent_id) == DenylistRow.agent_id)
             )
-            row = (await session.execute(stmt)).first()
+            row = (await session.exec(stmt)).first()
         if not row:
             return False
         if row.revoked:
@@ -156,7 +157,7 @@ class Vault:
             exp = datetime.fromisoformat(row.expires_at)
         except Exception:  # noqa: BLE001 - tolerate bad stored data
             return False
-        return not (datetime.now(UTC) >= exp)
+        return exp.tzinfo is not None and datetime.now(UTC) < exp
 
     async def revoke_mandate(self, mandate_id: str) -> None:
         await self._ensure_schema_once()

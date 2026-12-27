@@ -14,6 +14,7 @@ from src.api.dependencies import (
     get_firewall,
     get_policy,
     get_vault,
+    require_merchant,
 )
 from src.models.proposal import CheckoutExecuteResult, PolicyResult, Proposal
 from src.services.audit import AuditLogger
@@ -23,7 +24,7 @@ from src.services.firewall import PromptFirewall
 from src.services.policy import PolicyEngine
 from src.services.vault import Vault
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_merchant)])
 
 
 class CheckoutExecuteRequest(BaseModel):

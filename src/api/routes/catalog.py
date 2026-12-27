@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from src.api.dependencies import get_catalog
+from src.api.dependencies import require_merchant, get_catalog
 from src.models.catalog import CatalogItem, CatalogResponse
 from src.services.catalog import CatalogService
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_merchant)])
 
 
 @router.get("/catalog", response_model=CatalogResponse)

@@ -74,7 +74,7 @@ async def api(tmp_path):
     app.dependency_overrides[deps.get_policy] = lambda: policy
     app.dependency_overrides[deps.get_executor] = lambda: executor
     try:
-        async with AsyncClient(app=app, base_url="http://test") as client:
+        async with AsyncClient(app=app, base_url="http://test", headers={"X-API-Key": "test_api_key"}) as client:
             yield client, vault, audit, executor
     finally:
         app.dependency_overrides.clear()
@@ -367,3 +367,43 @@ async def test_clean_startup_creates_sqlite_directory(tmp_path, monkeypatch) -> 
             assert db.is_file()
     finally:
         deps.get_engine.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [
+    "/v1/catalog?merchant_id=m_test", "/v1/mandates/m-route-1", "/v1/audit/mandate/m-route-1",
+])
+async def test_merchant_reads_require_key(api, path) -> None:
+    client, *_ = api
+    assert (await client.get(path, headers={"X-API-Key": "invalid"})).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_register_and_revoke_via_http(api) -> None:
+    from src.utils.crypto import generate_es256_keypair
+
+    client, *_ = api
+    _, public = generate_es256_keypair()
+    registration = {"agent_id": "agent-new", "public_key_pem": public}
+    for path, body in [
+        ("agents", registration), ("mandates/store", _mandate().model_dump(mode="json")),
+        ("checkout/propose", _proposal_body()), ("checkout/execute", {"proposal": _proposal_body()}),
+    ]:
+        response = await client.post(f"/v1/{path}", json=body, headers={"X-API-Key": "invalid"})
+        assert response.status_code == 401
+    response = await client.post("/v1/agents", json=registration)
+    assert response.json() == {"agent_id": "agent-new"}
+    assert (await client.post("/v1/agents", json=registration)).status_code == 200
+    _, different = generate_es256_keypair()
+    changed = registration | {"public_key_pem": different}
+    assert (await client.post("/v1/agents", json=changed)).status_code == 409
+    bad_key = registration | {"public_key_pem": "invalid"}
+    assert (await client.post("/v1/agents", json=bad_key)).status_code == 422
+    new = _mandate(mandate_id="new", agent_id="agent-new").model_dump(mode="json")
+    assert (await client.post("/v1/mandates/store", json=new)).status_code == 200
+    assert (await client.post("/v1/mandates/store", json=new)).status_code == 200
+    changed = new | {"max_amount_paise": 90_000}
+    assert (await client.post("/v1/mandates/store", json=changed)).status_code == 409
+    assert (await client.post("/v1/mandates/revoke", json={"mandate_id": "new"})).status_code == 200
+    response = await client.post("/v1/mandates/validate", json={"mandate_id": "new"})
+    assert not response.json()["valid"]

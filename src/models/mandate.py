@@ -7,6 +7,7 @@ All validation via Pydantic v2.
 from __future__ import annotations
 
 from enum import Enum
+from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, Field
 
@@ -37,6 +38,10 @@ class Mandate(BaseModel):
     items: list[OrderItem] = Field(default_factory=list)
     payment_status: str | None = None
     last_payment_id: str | None = None
+
+    def authority(self) -> dict[str, Any]:
+        """Canonical signed bounds, independent of subsequent payment updates."""
+        return self.model_dump(mode="json", exclude={"payment_status", "last_payment_id"})
 
 
 InternalMandate = Mandate

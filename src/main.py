@@ -7,10 +7,9 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
-from src.api.dependencies import get_audit, get_catalog, get_idempotency, get_vault
+from src.api.dependencies import get_audit, get_catalog, get_idempotency, get_vault, require_merchant
 from src.api.routes import audit as audit_routes
 from src.api.routes import catalog as catalog_routes
 from src.api.routes import checkout as checkout_routes
@@ -101,7 +100,7 @@ def create_mcp_app() -> FastAPI:
     """Create MCP sub-application."""
     mcp_app = FastAPI(title="ACIT MCP Server", version="1.0.0")
 
-    @mcp_app.post("/")
+    @mcp_app.post("/", dependencies=[Depends(require_merchant)])
     async def mcp_endpoint(
         request: MCPRequest,
         catalog: CatalogService = Depends(get_catalog),
@@ -196,16 +195,6 @@ app = FastAPI(
     redoc_url="/redoc",
     openapi_url="/openapi.json",
 )
-
-# CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):

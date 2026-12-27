@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from src.api.dependencies import get_audit, require_audit_admin
+from src.api.dependencies import require_merchant, get_audit, require_audit_admin
 from src.db.models import AuditRow
 from src.models.audit import AuditEntry
 from src.services.audit import AuditLogger
@@ -28,7 +28,7 @@ def _to_audit_entry(row: AuditRow) -> AuditEntry:
     )
 
 
-@router.get("/audit/mandate/{mandate_id}")
+@router.get("/audit/mandate/{mandate_id}", dependencies=[Depends(require_merchant)])
 async def audit_for_mandate(
     mandate_id: str,
     audit: AuditLogger = Depends(get_audit),
