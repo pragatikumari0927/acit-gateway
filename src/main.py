@@ -24,6 +24,7 @@ from src.config import settings
 from src.services.audit import AuditLogger
 from src.services.catalog import CatalogService
 from src.services.idempotency import IdempotencyStore
+from src.services.reconciliation import OrderReconciler
 from src.services.vault import Vault
 from src.services.webhook_apply import apply_verified_event, event_idempotency_key
 
@@ -35,12 +36,15 @@ async def lifespan(app: FastAPI):
     from src.api.dependencies import get_engine
 
     engine = get_engine()
+    reconciler = OrderReconciler()
+    app.state.reconciler = reconciler
     try:
         async with engine.begin() as conn:
             await conn.run_sync(SQLModel.metadata.create_all)
         get_catalog()
         yield
     finally:
+        await reconciler.drain()
         get_vault.cache_clear()
         get_audit.cache_clear()
         get_idempotency.cache_clear()

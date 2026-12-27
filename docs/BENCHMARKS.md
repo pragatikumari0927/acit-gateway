@@ -52,7 +52,7 @@ A barrier releases 64 tasks together for each burst. All 64 requests must overla
 
 Each scenario permits exactly one Orders POST. The two Mandates together produce 128 checkout decisions, one recovery and two payment updates. The test verifies the Audit chain and matches all 131 events to the expected Mandates and outcomes.
 
-**One recovery can still involve many reads.** The three local runs made 122–128 simulated GETs per recovery burst. Concurrent callers can each look up the receipt and fetch the order before another caller commits the mapping. The JSON records this count separately from order creation.
+**Provider reads per recovery burst.** The [original Docker run](https://github.com/pragatikumari0927/acit-gateway/actions/runs/52121619425) made 120 simulated GETs. Replaying the same 64-way race locally reproduced 120 reads. After [sharing overlapping recoveries](ARCHITECTURE.md#order-recovery), the same local test made **two** reads, a receipt search and a fetch by ID. CI requires exactly two reads across the entire successful recovery burst. The normal checkout requires zero. See `stress.lost_reply.provider_gets` in the JSON report.
 
 ## What CI enforces
 

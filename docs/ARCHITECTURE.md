@@ -47,6 +47,12 @@ flowchart TD
 - The webhook handler authenticates the raw bytes before parsing. It uses the Razorpay event ID when available and otherwise the event type and payment ID. SQLite commits the event claim, payment state and Audit append together. If storage fails, a redelivery can retry. A missing order ID with a pending reservation for the same INR amount returns HTTP 503 and rolls back the claim. An unrelated event for the same amount may also be delayed. The amount alone can never authorize a payment update. Captured payments cannot regress to failed.
 - The HTTP checkout path creates an order only. A separate Razorpay test Checkout and a signed provider event confirm payment. The offline CLI simulates this external sequence.
 
+## Order recovery
+
+Overlapping reconciliation requests with the same Vault, Mandate ID and optional expected order ID share one operation within a FastAPI lifespan. The first request reads SQLite, checks the exact receipt and provider ID, then commits the order binding and Audit entry. Other callers receive `already_recorded` only after successful completion. A caller with a different confirmation runs its own checks. No SQLite writer is held during the provider lookup.
+
+An HTTP disconnect does not cancel shared work. Shutdown waits for it before closing SQLite. A failed provider lookup produces one Refusal event for the attempted lookup. All callers joining it receive the same failure, and a later retry starts fresh. No completed result is cached. Separate processes can still issue concurrent reads. The [Vault](../src/services/vault.py) rechecks the stored amount, attempt marker and order binding inside the transaction in every process.
+
 ## Audit and storage
 
 SQLite contains `agents`, `mandates`, `denylist`, `checkout_orders`, `checkout_attempts`, `idempotency_keys` and `audit`. The first run creates the database directory and tables. Local runs use `data/acit.db`. Compose mounts a named volume at `/app/data`.

@@ -19,6 +19,46 @@ class ReconciliationResult(BaseModel):
     order_id: str
 
 
+class OrderReconciler:
+    """Share identical recovery work for one application lifespan on its event loop."""
+
+    def __init__(self) -> None:
+        self._pending: dict[tuple[Vault, str, str | None], asyncio.Task[ReconciliationResult]] = {}
+
+    async def reconcile(
+        self,
+        mandate_id: str,
+        expected_order_id: str | None,
+        vault: Vault,
+        executor: PaymentExecutor,
+        audit: AuditLogger,
+    ) -> ReconciliationResult:
+        """Join before reading SQLite and publish only after the binding and Audit commit."""
+        key = (vault, mandate_id, expected_order_id)
+        # No await between checking and registering. Never reuse a completed lookup.
+        task = self._pending.get(key)
+        if task is not None and not task.done():
+            result = await asyncio.shield(task)
+            return result.model_copy(update={"status": "already_recorded"})
+
+        def finished(done: asyncio.Task[ReconciliationResult]) -> None:
+            if self._pending.get(key) is done:
+                del self._pending[key]
+            if not done.cancelled():
+                done.exception()  # Observe failures even if every HTTP caller disconnected.
+
+        task = asyncio.create_task(
+            reconcile_order(mandate_id, expected_order_id, vault, executor, audit)
+        )
+        self._pending[key] = task
+        task.add_done_callback(finished)
+        return await asyncio.shield(task)
+
+    async def drain(self) -> None:
+        """Finish any remaining recoveries before disposing the database engine."""
+        await asyncio.gather(*self._pending.values(), return_exceptions=True)
+
+
 async def reconcile_order(
     mandate_id: str,
     expected_order_id: str | None,

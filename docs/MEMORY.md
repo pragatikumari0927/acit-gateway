@@ -76,6 +76,10 @@ The [explorer](../README.md#explore-the-audit-trail) replays six signed scenario
 
 The [benchmark](BENCHMARKS.md) and explorer share an isolated SDK transport. Each worker count gets a fresh SQLite file. Tests check individual response codes, stored payment IDs and Audit events before reporting timings. A separate 64-way stress run checks one order and one capture per Mandate, including recovery after a lost reply. CI checks correctness and records timings for comparison across runs.
 
+## Concurrent recovery
+
+A 64-way replay originally made 120 simulated provider reads. [Identical overlapping requests](ARCHITECTURE.md#order-recovery) now share one receipt search and one fetch by ID per process. Tests cover conflicting confirmations, a disconnected caller, failure followed by retry, and transaction rollback. The [Docker benchmark](BENCHMARKS.md) checks the exact read count as well as the single binding and payment update.
+
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.

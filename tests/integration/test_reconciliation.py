@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -71,6 +72,10 @@ async def gateway(tmp_path, monkeypatch):
                 return httpx.Response(200, json=remote["items"][0] | remote["reply"])
             raise TimeoutError("provider accepted the POST but its reply was lost")
         assert request.method == "GET"
+        if gate := remote.get("gate"):
+            loop, entered, release = gate
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=10)
         if remote.get("fault"):
             raise TimeoutError("do not leak provider details")
         if url.path == "/v1/orders":
@@ -240,10 +245,76 @@ async def test_reconcile_serializes_concurrent_recovery_and_ignores_partial_rece
     responses = await asyncio.gather(*(client.post(PATH) for _ in range(5)))
     states = [r.json()["status"] for r in responses]
     assert states.count("reconciled") == 1 and states.count("already_recorded") == 4
+    assert remote["calls"] == [
+        ("POST", "/v1/orders"),
+        ("GET", "/v1/orders"),
+        ("GET", "/v1/orders/order_recovered"),
+    ]
     events = await deps.get_audit().get_full_chain()
     assert sum(row.action == "checkout.reconcile" for row in events) == 1
     assert (await client.get("/v1/mandates/m-recovery")).json()["payment_status"] is None
     assert await deps.get_audit().verify_chain()
+
+
+async def test_cancelled_caller_does_not_interrupt_shared_recovery(gateway):
+    client, submit, remote = gateway
+    assert await submit() == "executor_failure"
+    entered, release = asyncio.Event(), threading.Event()
+    remote["gate"] = asyncio.get_running_loop(), entered, release
+    first = asyncio.create_task(client.post(PATH))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        other = await asyncio.wait_for(client.post("/v1/mandates/other/reconcile"), timeout=5)
+        assert other.status_code == 404
+        follower = asyncio.create_task(client.post(PATH))
+    finally:
+        release.set()
+    result = await asyncio.wait_for(follower, timeout=5)
+    assert result.json()["status"] == "already_recorded"
+    assert len(remote["calls"]) == 3
+    assert await deps.get_audit().verify_chain()
+
+
+async def test_recovery_checks_each_operator_confirmation(gateway):
+    client, submit, _ = gateway
+    assert await submit() == "executor_failure"
+    correct, conflicting = await asyncio.gather(
+        client.post(PATH, params={"expected_order_id": "order_recovered"}),
+        client.post(PATH, params={"expected_order_id": "order_other"}),
+    )
+    assert correct.json()["status"] == "reconciled"
+    assert conflicting.status_code == 409
+    assert conflicting.json()["detail"] in {"order_mismatch", "order_conflict"}
+    assert (await client.post(PATH)).json()["status"] == "already_recorded"
+    assert await deps.get_audit().verify_chain()
+
+
+async def test_concurrent_failure_is_one_attempt_and_does_not_cache_errors(gateway):
+    from src.services.executor import LookupFailure
+    from src.services.reconciliation import OrderReconciler
+
+    _, submit, remote = gateway
+    assert await submit() == "executor_failure"
+    remote["fault"] = True
+    reconciler = OrderReconciler()
+    vault, audit = deps.get_vault(), deps.get_audit()
+    executor = deps.get_executor(chaos=deps.get_chaos(), client=deps.get_razorpay_client())
+
+    async def recover() -> None:
+        with pytest.raises(LookupFailure, match="^provider_unavailable$"):
+            await reconciler.reconcile("m-recovery", None, vault, executor, audit)
+
+    await asyncio.gather(*(recover() for _ in range(8)))
+    assert remote["calls"] == [("POST", "/v1/orders"), ("GET", "/v1/orders")]
+    assert (await vault.get_reservation("m-recovery")).order_id is None
+    remote["fault"] = False
+    result = await reconciler.reconcile("m-recovery", None, vault, executor, audit)
+    assert result.status == "reconciled"
+    assert [e.outcome for e in await audit.get_full_chain()] == ["refusal", "refusal", "ok"]
+    assert await audit.verify_chain()
 
 
 async def test_reconciliation_rolls_back_with_audit(gateway, monkeypatch):
