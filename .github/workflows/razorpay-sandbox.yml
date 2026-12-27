@@ -1,0 +1,56 @@
+name: Razorpay sandbox
+
+# Never expose test credentials to a pull_request or pull_request_target job.
+# Opt in on the dedicated verification branch, or explicitly dispatch from main.
+on:
+  push:
+    branches: [verify/razorpay-sandbox]
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Create one unpaid INR 199 Razorpay test order
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: razorpay-sandbox
+  cancel-in-progress: false
+
+jobs:
+  sandbox:
+    if: >-
+      github.repository == 'pragatikumari0927/acit-gateway' &&
+      ((github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-sandbox]')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build the non-root runtime without credentials
+        run: docker build --tag acit-sandbox:verify .
+      - name: Verify one test order by receipt and ID
+        env:
+          # Use the existing ACIT pair only when both dedicated secrets are absent
+          # and the configured ID is explicitly test-mode. Never mix two pairs.
+          RAZORPAY_TEST_KEY_ID: >-
+            ${{ secrets.RAZORPAY_TEST_KEY_ID ||
+                (secrets.RAZORPAY_TEST_KEY_SECRET == '' && startsWith(secrets.RAZORPAY_KEY_ID, 'rzp_test_') && secrets.RAZORPAY_KEY_ID) || '' }}
+          RAZORPAY_TEST_KEY_SECRET: >-
+            ${{ secrets.RAZORPAY_TEST_KEY_SECRET ||
+                (secrets.RAZORPAY_TEST_KEY_ID == '' && startsWith(secrets.RAZORPAY_KEY_ID, 'rzp_test_') && secrets.RAZORPAY_KEY_SECRET) || '' }}
+        run: |
+          set -eu
+          if [ -z "${RAZORPAY_TEST_KEY_ID:-}" ] || [ -z "${RAZORPAY_TEST_KEY_SECRET:-}" ]; then
+            echo "::error::Test credentials required. Configure RAZORPAY_TEST_KEY_ID and RAZORPAY_TEST_KEY_SECRET in Actions secrets."
+            exit 1
+          fi
+          docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            --env RAZORPAY_TEST_KEY_ID --env RAZORPAY_TEST_KEY_SECRET \
+            acit-sandbox:verify python -B -m src.sandbox
