@@ -110,7 +110,7 @@ def offline_demo(directory: str) -> None:
     os.environ.update(
         RAZORPAY_KEY_ID="rzp_test_offline", RAZORPAY_KEY_SECRET=secrets.token_hex(24),
         RAZORPAY_WEBHOOK_SECRET=secrets.token_hex(24), API_KEY=secrets.token_hex(24),
-        AUDIT_ADMIN_API_KEY=secrets.token_hex(24), JWT_SECRET=secrets.token_hex(24),
+        AUDIT_ADMIN_API_KEY=secrets.token_hex(24),
         DATABASE_URL=f"sqlite:///{Path(directory) / 'demo.db'}",
         CHAOS_ENABLED="false", MCP_ENABLED="false",
     )

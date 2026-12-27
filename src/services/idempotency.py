@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlmodel import SQLModel
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.core import make_engine
@@ -19,14 +21,10 @@ from src.db.models import IdempotencyRow
 class IdempotencyStore:
     """SQLite-backed event-id dedup. db_path injected."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
-        self.engine = make_engine(self.db_path)
+        self.engine = engine or make_engine(self.db_path)
         self._schema_initialized = False
-
-    @staticmethod
-    def _create_table(sync_conn: object) -> None:
-        IdempotencyRow.__table__.create(sync_conn, checkfirst=True)
 
     async def _ensure_schema_once(self) -> None:
         if self._schema_initialized:
@@ -35,7 +33,8 @@ class IdempotencyStore:
         for _ in range(5):
             try:
                 async with self.engine.begin() as conn:
-                    await conn.run_sync(self._create_table)
+                    await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    await conn.run_sync(SQLModel.metadata.create_all)
                 self._schema_initialized = True
                 return
             except OperationalError as exc:

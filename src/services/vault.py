@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import col, select
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.core import make_engine
@@ -30,9 +31,9 @@ class VaultError(Exception):
 class Vault:
     """SQLite-backed store for agents + mandates + denylist. db_path injected."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
-        self.engine = make_engine(self.db_path)
+        self.engine = engine or make_engine(self.db_path)
         self._schema_initialized = False
 
     async def _ensure_schema_once(self) -> None:

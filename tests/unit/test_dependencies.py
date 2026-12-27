@@ -29,3 +29,18 @@ def test_get_executor_uses_injected_client():
 def test_test_mode_sdk_loads_without_network() -> None:
     """The locked SDK must import and construct an Orders client."""
     assert callable(deps.get_razorpay_client().order.create)
+
+
+def test_startup_rejects_live_keys_and_shared_admin_credentials() -> None:
+    import pytest
+    from pydantic import ValidationError
+    from src.config import Settings
+
+    for overrides in [
+        {"RAZORPAY_KEY_ID": "not-a-test-key"},
+        {"AUDIT_ADMIN_API_KEY": deps.settings.API_KEY},
+        {"API_KEY": ""},
+        {"RAZORPAY_WEBHOOK_SECRET": ""},
+    ]:
+        with pytest.raises(ValidationError):
+            Settings(**overrides)

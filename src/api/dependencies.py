@@ -49,13 +49,9 @@ def _db_path_from_url(url: str) -> str:
 
 
 def _default_catalog_file() -> str:
-    """Resolve catalogs.json without introducing a new env var.
-
-    The repo-root seed is last so local runs keep using the fixture, but it is
-    the only candidate that survives into the container image: `tests/` is not
-    copied and `/app/data` is shadowed by the compose bind mount.
-    """
+    """Use the bundled wheel seed or the checkout/container Catalog."""
     candidates = (
+        _REPO_ROOT / "src" / "catalogs.json",
         _REPO_ROOT / "tests" / "fixtures" / "catalogs.json",
         _REPO_ROOT / "data" / "catalogs.json",
         _REPO_ROOT / "catalogs.json",
@@ -81,19 +77,19 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 @lru_cache
 def get_vault() -> Vault:
     """Mandate Vault keyed off DATABASE_URL. One instance per process."""
-    return Vault(_db_path_from_url(settings.DATABASE_URL))
+    return Vault(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
 
 
 @lru_cache
 def get_audit() -> AuditLogger:
     """Hash-chained Audit logger on the same SQLite file as Vault."""
-    return AuditLogger(_db_path_from_url(settings.DATABASE_URL))
+    return AuditLogger(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
 
 
 @lru_cache
 def get_idempotency() -> IdempotencyStore:
     """Webhook event-id store on the same SQLite file as Vault/Audit."""
-    return IdempotencyStore(_db_path_from_url(settings.DATABASE_URL))
+    return IdempotencyStore(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
 
 
 def require_merchant(api_key: str | None = Security(_merchant_key)) -> None:

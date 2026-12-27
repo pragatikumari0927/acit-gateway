@@ -13,8 +13,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import literal_column
+from sqlalchemy import Integer, literal_column
 from sqlmodel import select
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.core import make_engine
@@ -22,7 +23,7 @@ from src.db.models import AuditRow
 
 GENESIS_HASH = "0" * 64
 # The chain follows append order, even for tied timestamps or a clock rollback.
-_APPEND_ORDER = literal_column("rowid")
+_APPEND_ORDER = literal_column("rowid", Integer)
 
 
 def _canonical_fields(entry: dict[str, Any]) -> str:
@@ -51,9 +52,9 @@ def _compute_entry_hash(entry: dict[str, Any]) -> str:
 class AuditLogger:
     """Append-only SHA-256 hash-chained audit log backed by SQLite."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
-        self.engine = make_engine(self.db_path)
+        self.engine = engine or make_engine(self.db_path)
         self._schema_initialized = False
 
     async def _ensure_schema_once(self) -> None:

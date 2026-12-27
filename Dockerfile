@@ -23,6 +23,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 # Copy source code
 COPY src/ ./src/
+COPY catalogs.json ./
 
 # hatchling reads readme = "docs/README.md" from pyproject.toml
 COPY docs/README.md docs/README.md
@@ -44,9 +45,9 @@ COPY --from=builder --chown=app:app /app/.venv /app/.venv
 # Copy source code
 COPY --from=builder --chown=app:app /app/src /app/src
 
-# Seed Catalog. tests/ is not in the image and /app/data is bind-mounted, so
+# Seed Catalog. tests/ is not in the image and /app/data is a volume, so
 # this is the only candidate _default_catalog_file() can resolve at runtime.
-COPY --chown=app:app catalogs.json /app/catalogs.json
+COPY --from=builder --chown=app:app /app/catalogs.json /app/catalogs.json
 
 # Create data directory
 RUN mkdir -p /app/data && chown -R app:app /app/data

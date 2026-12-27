@@ -25,26 +25,21 @@ from src.services.webhook_apply import apply_verified_event, event_idempotency_k
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
-    # Startup
-    print("Starting ACIT Gateway on port 8000")
-    print(f"Database: {settings.DATABASE_URL}")
-    print(f"Chaos enabled: {settings.CHAOS_ENABLED}")
-    print(f"MCP enabled: {settings.MCP_ENABLED}")
-    # Initialize SQLModel tables (idempotent)
     from sqlmodel import SQLModel
-
     from src.api.dependencies import get_engine
 
     engine = get_engine()
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
-    # Load the Catalog now: a missing file must stop the container at boot, not
-    # pass the healthcheck and then 500 on the first catalog request.
-    get_catalog()
-    yield
-    # Shutdown
-    await engine.dispose()
-    print("Shutting down ACIT Gateway")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        get_catalog()
+        yield
+    finally:
+        get_vault.cache_clear()
+        get_audit.cache_clear()
+        get_idempotency.cache_clear()
+        await engine.dispose()
+        get_engine.cache_clear()
 
 
 # --- Razorpay Webhook Verification (native HMAC-SHA256) ---
@@ -304,7 +299,7 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "src.main:app",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=8000,
         reload=True,
         log_level=settings.LOG_LEVEL.lower(),

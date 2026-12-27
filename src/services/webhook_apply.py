@@ -14,9 +14,10 @@ _STATUSES = {"payment.captured": "captured", "payment.failed": "failed"}
 def _payment_entity(payload: dict[str, Any]) -> dict[str, Any]:
     value = payload
     for name in ("payload", "payment", "entity"):
-        value = value.get(name)
-        if not isinstance(value, dict):
+        child = value.get(name)
+        if not isinstance(child, dict):
             return {}
+        value = child
     return value
 
 

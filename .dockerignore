@@ -1,0 +1,10 @@
+*
+!pyproject.toml
+!uv.lock
+!catalogs.json
+!src/
+!docs/
+docs/*
+!docs/README.md
+**/__pycache__/
+**/*.pyc

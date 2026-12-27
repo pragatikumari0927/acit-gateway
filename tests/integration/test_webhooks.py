@@ -2,7 +2,6 @@
 """Integration tests for Razorpay webhook handler."""
 
 import json
-import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -50,16 +49,6 @@ def _sign_payload(body: str, secret: str) -> str:
         msg=body.encode("utf-8"),
         digestmod=hashlib.sha256
     ).hexdigest()
-
-
-# Set environment variables before importing app
-os.environ["RAZORPAY_WEBHOOK_SECRET"] = "test_webhook_secret"
-os.environ["RAZORPAY_KEY_ID"] = "rzp_test_key"
-os.environ["RAZORPAY_KEY_SECRET"] = "rzp_test_secret"
-os.environ["MCP_ENABLED"] = "false"
-os.environ["JWT_SECRET"] = "this_is_a_32_character_secret_xx"
-os.environ["API_KEY"] = "your_api_key_for_service_to_service_auth"
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 
 def _future():
