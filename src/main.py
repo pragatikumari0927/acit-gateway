@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from src.api.dependencies import (
     get_audit,
     get_catalog,
+    get_engine,
     get_idempotency,
     get_vault,
     require_merchant,
@@ -21,6 +22,7 @@ from src.api.routes import catalog as catalog_routes
 from src.api.routes import checkout as checkout_routes
 from src.api.routes import mandates as mandate_routes
 from src.config import settings
+from src.db.core import SchemaInitializer
 from src.services.audit import AuditLogger
 from src.services.catalog import CatalogService
 from src.services.idempotency import IdempotencyStore
@@ -32,15 +34,11 @@ from src.services.webhook_apply import apply_verified_event, event_idempotency_k
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
-    from sqlmodel import SQLModel
-    from src.api.dependencies import get_engine
-
     engine = get_engine()
     reconciler = OrderReconciler()
     app.state.reconciler = reconciler
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(SQLModel.metadata.create_all)
+        await SchemaInitializer(engine).ensure()
         get_catalog()
         yield
     finally:

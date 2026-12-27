@@ -5,19 +5,16 @@ SQLite-backed on the same db_path seam as Vault/Audit. Stores event ids only.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.exc import OperationalError
-from sqlmodel import SQLModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import make_engine
+from src.db.core import SchemaInitializer, make_engine, write_session
 from src.db.models import IdempotencyRow
 
 
@@ -27,34 +24,11 @@ class IdempotencyStore:
     def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
         self.engine = engine or make_engine(self.db_path)
-        self._schema_initialized = False
-
-    async def _ensure_schema_once(self) -> None:
-        if self._schema_initialized:
-            return
-        last_error: Exception | None = None
-        for _ in range(5):
-            try:
-                async with self.engine.begin() as conn:
-                    await conn.exec_driver_sql("BEGIN IMMEDIATE")
-                    await conn.run_sync(SQLModel.metadata.create_all)
-                self._schema_initialized = True
-                return
-            except OperationalError as exc:
-                last_error = exc
-                text = str(exc).lower()
-                if "already exists" in text:
-                    self._schema_initialized = True
-                    return
-                if "locked" not in text and "busy" not in text:
-                    raise
-                await asyncio.sleep(0.05)
-        if last_error is not None:
-            raise last_error
+        self._schema = SchemaInitializer(self.engine)
 
     async def seen(self, event_id: str) -> bool:
         """Return True if this event_id was already marked."""
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             row = await session.get(IdempotencyRow, event_id)
         return row is not None
@@ -62,8 +36,8 @@ class IdempotencyStore:
     @asynccontextmanager
     async def claim(self, event_id: str) -> AsyncIterator[AsyncSession | None]:
         """Commit the event ID only with its payment state and Audit entry."""
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session, session.begin():
+        await self._schema.ensure()
+        async with write_session(self.engine) as session:
             result = await session.exec(
                 insert(IdempotencyRow)
                 .values(event_id=event_id, created_at=datetime.now(UTC).isoformat())
@@ -78,10 +52,9 @@ class IdempotencyStore:
 
     async def unmark(self, event_id: str) -> None:
         """Drop a previously claimed event_id so a later retry can apply it."""
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
+        await self._schema.ensure()
+        async with write_session(self.engine) as session:
             row = await session.get(IdempotencyRow, event_id)
             if row is None:
                 return
             await session.delete(row)
-            await session.commit()

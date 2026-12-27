@@ -2,20 +2,89 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import event
+from sqlalchemy import event, inspect
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
+from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
+
+# All services backed by the same async engine compete for one SQLite writer.
+# A weak key lets temporary databases and disposed app lifespans go away.
+_writers: WeakKeyDictionary[AsyncEngine, asyncio.Lock] = WeakKeyDictionary()
+
+
+def _writer_lock(engine: AsyncEngine) -> asyncio.Lock:
+    """Queue local writers before they borrow connections. SQLite still coordinates processes."""
+    return _writers.setdefault(engine, asyncio.Lock())
+
+
+@asynccontextmanager
+async def write_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    """Hold the writer slot through commit or rollback. Nested writes reuse this session."""
+    async with _writer_lock(engine), AsyncSession(engine) as session, session.begin():
+        yield session
+
+
+class SchemaInitializer:
+    """Check tables once per service, including services opened outside FastAPI lifespan."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+        self._lock = asyncio.Lock()
+        self._ready = False
+
+    async def ensure(self) -> None:
+        """Allow a cold reader to use an existing WAL database during a write."""
+        if self._ready:
+            return
+        async with self._lock:
+            if self._ready:
+                return
+            for attempt in range(5):
+                try:
+                    await self._prepare()
+                except OperationalError as exc:
+                    # Other processes can be opening the same database for the first time.
+                    if attempt == 4 or not any(
+                        cause in str(exc).lower() for cause in ("busy", "locked", "already exists")
+                    ):
+                        raise
+                    await asyncio.sleep(0.05)
+                else:
+                    self._ready = True
+                    return
+
+    async def _prepare(self) -> None:
+        async with self._engine.connect() as conn:
+            tables = await conn.run_sync(lambda db: inspect(db).get_table_names())
+        if SQLModel.metadata.tables.keys() <= set(tables):
+            return
+        # Release the read connection before queuing. create_all rechecks under the lock.
+        async with _writer_lock(self._engine), self._engine.begin() as conn:
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            await conn.run_sync(SQLModel.metadata.create_all)
 
 
 def make_engine(db_path: str | Path) -> AsyncEngine:
     """Create an async engine for SQLite with WAL pragmas applied on every connection."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     url = f"sqlite+aiosqlite:///{db_path}"
-    engine = create_async_engine(url, echo=False, future=True)
+    if str(db_path) == ":memory:":
+        # The database lives on a single connection. Only one session may own
+        # it at a time or a concurrent reader can roll back a writer's claim.
+        engine = create_async_engine(
+            url, poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0
+        )
+    else:
+        engine = create_async_engine(url)
 
     @event.listens_for(engine.sync_engine, "connect")
     def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:

@@ -80,6 +80,10 @@ The [benchmark](BENCHMARKS.md) and explorer share an isolated SDK transport. Eac
 
 A 64-way replay originally made 120 simulated provider reads. [Identical overlapping requests](ARCHITECTURE.md#order-recovery) now share one receipt search and one fetch by ID per process. Tests cover conflicting confirmations, a disconnected caller, failure followed by retry, and transaction rollback. The [Docker benchmark](BENCHMARKS.md) checks the exact read count as well as the single binding and payment update.
 
+## SQLite contention
+
+Concurrent checkout and webhook writes used pooled connections while waiting for SQLite. [Write sessions](../src/db/core.py) now queue per engine before taking a connection. Waiting tasks can be cancelled without consuming a connection. Each service shares its first schema check among concurrent readers and only queues for missing tables. The [comparison](BENCHMARKS.md#sqlite-write-contention) tracks throughput, median latency and tail latency separately. CI gates the [scheduling behavior](../tests/integration/test_sqlite_writers.py) independently of host speed.
+
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.
