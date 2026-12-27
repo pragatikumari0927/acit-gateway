@@ -164,20 +164,23 @@ async def offline_demo(directory: str) -> None:
 
     print("OFFLINE DEMO    Razorpay HTTP and payment event simulated")
     with patch("requests.Session.send") as transport:
-        transport.return_value = httpx.Response(
+        transport.side_effect = lambda request, **kwargs: httpx.Response(
             200,
             json={
+                **json.loads(request.body),
                 "id": "order_demo",
-                "amount": 19900,
-                "currency": "INR",
+                "entity": "order",
                 "status": "created",
             },
         )
-        async with app.router.lifespan_context(app), httpx.AsyncClient(
-            # httpx 0.25 annotates ASGI scopes as dict instead of MutableMapping.
-            transport=httpx.ASGITransport(app=app),  # type: ignore[arg-type]
-            base_url="http://offline",
-        ) as client:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                # httpx 0.25 annotates ASGI scopes as dict instead of MutableMapping.
+                transport=httpx.ASGITransport(app=app),  # type: ignore[arg-type]
+                base_url="http://offline",
+            ) as client,
+        ):
             await checkout(client, offline=True)
         transport.assert_called_once()
         request = transport.call_args.args[0]

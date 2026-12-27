@@ -67,3 +67,7 @@ The API now requires the Merchant credential. Spending also requires a registere
 Use [the run guide](../README.md) for current commands. The offline demo does not need an account. A real Razorpay test order, browser payment and external webhook delivery require test credentials and an accessible webhook endpoint.
 
 Review reproduced three more cases. A worker could receive an expired request after waiting, an early payment event could be consumed before the order ID was saved, and some Agent IDs could not be used in the denylist URL. Regression tests cover initial and retry dispatch, early redelivery, deduplication and path-safe enrollment.
+
+## Order reconciliation
+
+A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.

@@ -18,7 +18,7 @@ from src.services.executor import PaymentExecutor
 from src.services.firewall import PromptFirewall
 from src.services.policy import PolicyEngine
 from src.services.protocol_parser import ProtocolParseError, parse_envelope
-from src.services.vault import Vault, VaultError
+from src.services.vault import Reservation, Vault, VaultError
 
 RETRY_BACKOFF_SECONDS = 0.05
 
@@ -28,7 +28,11 @@ class _ExpiredBeforeDispatch(Exception):
 
 
 def _dispatch(
-    executor: PaymentExecutor, mandate: Mandate, proposal: Proposal, expiry: int
+    executor: PaymentExecutor,
+    mandate: Mandate,
+    proposal: Proposal,
+    expiry: int,
+    reservation: Reservation,
 ) -> dict[str, Any]:
     # Policy, the SQLite writer lock and the worker queue can each take time.
     now = time.time()
@@ -36,7 +40,7 @@ def _dispatch(
         raise _ExpiredBeforeDispatch("invalid_signature")
     if now >= mandate.expires_at.timestamp():
         raise _ExpiredBeforeDispatch("mandate_invalid")
-    return executor.execute(mandate, proposal)
+    return executor.execute(mandate, proposal, attempt_id=reservation.attempt_id)
 
 
 async def _refuse(
@@ -116,7 +120,7 @@ async def run_execute(
         )
 
     try:
-        await vault.reserve_order(mandate, proposal.quoted_total_paise)
+        reservation = await vault.reserve_order(mandate, proposal.quoted_total_paise)
     except VaultError as exc:
         return await _refuse(audit, proposal, exc.reason_code, mandate.agent_id)
 
@@ -125,7 +129,9 @@ async def run_execute(
     retried = False
     try:
         try:
-            payment = await asyncio.to_thread(_dispatch, executor, mandate, proposal, expiry)
+            payment = await asyncio.to_thread(
+                _dispatch, executor, mandate, proposal, expiry, reservation
+            )
         except PreDispatchTimeout:
             retried = True
             if retry_backoff_seconds > 0:
@@ -133,16 +139,19 @@ async def run_execute(
             if not await vault.validate_mandate(mandate.mandate_id):
                 await vault.release_unsent_order(mandate.mandate_id)
                 return await _refuse(audit, proposal, "mandate_invalid", mandate.agent_id, True)
-            payment = await asyncio.to_thread(_dispatch, executor, mandate, proposal, expiry)
+            payment = await asyncio.to_thread(
+                _dispatch, executor, mandate, proposal, expiry, reservation
+            )
         if (
             not isinstance(payment, dict)
             or not isinstance(payment.get("id"), str)
             or not payment["id"].startswith("order_")
+            or not isinstance(payment.get("amount"), int)
+            or payment.get("receipt", mandate.mandate_id) != mandate.mandate_id
             or payment.get("amount") != proposal.quoted_total_paise
             or payment.get("currency") != mandate.currency
         ):
             raise ValueError("Invalid Razorpay order response")
-        await vault.record_order(mandate.mandate_id, payment["id"])
     except _ExpiredBeforeDispatch as exc:
         await vault.release_unsent_order(mandate.mandate_id)
         return await _refuse(audit, proposal, str(exc), mandate.agent_id, retried)
@@ -158,15 +167,21 @@ async def run_execute(
         "merchant_id": proposal.merchant_id,
         "retried": retried,
     }
-    await audit.log_entry(
-        {
-            "action": "checkout.execute",
-            "outcome": "ok",
-            "mandate_id": proposal.mandate_id,
-            "agent_id": mandate.agent_id,
-            "metadata_json": json.dumps(metadata),
-        }
-    )
+    try:
+        async with vault.bind_order(reservation, payment["id"]) as session:
+            if session is not None:
+                await audit.log_entry(
+                    {
+                        "action": "checkout.execute",
+                        "outcome": "ok",
+                        "mandate_id": proposal.mandate_id,
+                        "agent_id": mandate.agent_id,
+                        "metadata_json": json.dumps(metadata),
+                    },
+                    session=session,
+                )
+    except VaultError:
+        return await _refuse(audit, proposal, "executor_failure", mandate.agent_id, retried)
     return CheckoutExecuteResult(
         mandate_id=proposal.mandate_id,
         allowed=True,

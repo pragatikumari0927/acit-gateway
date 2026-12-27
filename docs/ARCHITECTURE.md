@@ -32,7 +32,9 @@ Guardrails check expiry, revocation, Agent denial, SKU membership, unit prices, 
 flowchart TD
     Ready["Approved Mandate"] --> Pending["SQLite reservation"]
     Pending -->|Confirmed unsent after retry| Ready
-    Pending -->|Response uncertain| Reconcile["Keep reservation for review"]
+    Pending -->|Response uncertain| Reconcile["Read Razorpay by receipt and ID"]
+    Reconcile -->|Verified match| Created
+    Reconcile -->|Unresolved| Hold["Keep reservation"]
     Pending -->|Valid order response| Created["Record order ID"]
     Created -->|Signed failure| Failed["Payment failed"]
     Created -->|Signed capture| Captured["Payment captured"]
@@ -40,14 +42,16 @@ flowchart TD
 ```
 
 - A unique Mandate ID reserves the attempt before contacting Razorpay. Parallel submissions and replays cannot start another order. The ID also serves as the provider receipt.
-- The worker checks the JWT and Mandate expiries immediately before each attempt. Only a confirmed pre-dispatch fault is retried once. Timeouts after dispatch, server errors and malformed responses leave the reservation in place. There is no distributed transaction with Razorpay. A process crash can require manual reconciliation against the receipt.
+- The worker checks the JWT and Mandate expiries immediately before each attempt. Only a confirmed pre-dispatch fault is retried once. Timeouts after dispatch, server errors and malformed responses leave the reservation in place. There is no distributed transaction with Razorpay. The [recovery service](../src/services/reconciliation.py) reads provider state without holding the SQLite writer lock. If the response is inconclusive the reservation stays blocked.
 - The gateway validates the order ID, amount and INR currency. The payment webhook looks up the locally recorded order, checks amount and currency, and ignores client-supplied notes for attribution.
 - The webhook handler authenticates the raw bytes before parsing. It uses the Razorpay event ID when available and otherwise the event type and payment ID. SQLite commits the event claim, payment state and Audit append together. If storage fails, a redelivery can retry. A missing order ID with a pending reservation for the same INR amount returns HTTP 503 and rolls back the claim. An unrelated event for the same amount may also be delayed. The amount alone can never authorize a payment update. Captured payments cannot regress to failed.
 - The HTTP checkout path creates an order only. A separate Razorpay test Checkout and a signed provider event confirm payment. The offline CLI simulates this external sequence.
 
 ## Audit and storage
 
-SQLite contains `agents`, `mandates`, `denylist`, `checkout_orders`, `idempotency_keys` and `audit`. The first run creates the database directory and tables. Local runs use `data/acit.db`. Compose mounts a named volume at `/app/data`.
+SQLite contains `agents`, `mandates`, `denylist`, `checkout_orders`, `checkout_attempts`, `idempotency_keys` and `audit`. The first run creates the database directory and tables. Local runs use `data/acit.db`. Compose mounts a named volume at `/app/data`.
+
+New reservations and random attempt markers commit together. The marker lives in a separate table so existing databases can upgrade without rewriting earlier rows. For either checkout or recovery, the writer rechecks the attempt and amount, then commits the unique provider ID and Audit entry together. Repeating the same binding adds no duplicate entry. A different ID cannot replace the first. [Legacy recovery](SPEC.md#order-reconciliation) requires operator confirmation.
 
 A standalone append takes the SQLite write lock before reading the tail. A webhook append uses the existing writer transaction. Entries are read in insertion order, independent of clock resolution. The initial previous hash is 64 zeroes. Each entry hashes the previous hash followed by the canonical JSON described in [audit.py](../src/services/audit.py).
 

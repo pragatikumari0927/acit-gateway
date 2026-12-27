@@ -5,20 +5,33 @@ SQLModel + aiosqlite-backed. db_path injected. Public methods per spec — all a
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from secrets import token_hex
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.core import make_engine
-from src.db.models import AgentRow, CheckoutRow, DenylistRow, MandateRow
+from src.db.models import AgentRow, CheckoutAttemptRow, CheckoutRow, DenylistRow, MandateRow
 from src.models.mandate import Mandate
 from src.utils.crypto import verify_jwt
+
+
+@dataclass(frozen=True)
+class Reservation:
+    mandate_id: str
+    amount_paise: int
+    attempt_id: str | None
+    order_id: str | None = None
 
 
 class VaultError(Exception):
@@ -95,7 +108,7 @@ class Vault:
                 raise VaultError("mandate_conflict")
             await session.commit()
 
-    async def reserve_order(self, mandate: Mandate, amount_paise: int) -> None:
+    async def reserve_order(self, mandate: Mandate, amount_paise: int) -> Reservation:
         """Claim a single order and recheck authorization in the same transaction."""
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
@@ -118,7 +131,10 @@ class Vault:
                 or Mandate.model_validate_json(row.payload).payment_status == "captured"
             ):
                 raise VaultError("mandate_invalid")
+            attempt_id = token_hex(16)
+            session.add(CheckoutAttemptRow(mandate_id=mandate.mandate_id, attempt_id=attempt_id))
             await session.commit()
+            return Reservation(mandate.mandate_id, amount_paise, attempt_id)
 
     async def release_unsent_order(self, mandate_id: str) -> None:
         """Release a reservation only after a confirmed pre-dispatch failure."""
@@ -131,14 +147,62 @@ class Vault:
             )
             await session.commit()
 
-    async def record_order(self, mandate_id: str, order_id: str) -> None:
-        """Remember the provider-generated order ID for payment webhooks."""
+    async def get_reservation(self, mandate_id: str) -> Reservation | None:
+        """Read one snapshot before any network call. Older reservations lack a marker."""
+        await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            row = await session.get(CheckoutRow, mandate_id)
-            if not row or row.order_id is not None:
-                raise VaultError("order_not_pending")
+            stmt = (
+                select(CheckoutRow, CheckoutAttemptRow)
+                .outerjoin(CheckoutAttemptRow)
+                .where(CheckoutRow.mandate_id == mandate_id)
+            )
+            result = (await session.exec(stmt)).first()
+            if result is None:
+                return None
+            row, attempt = result
+            return Reservation(
+                mandate_id, row.amount_paise, attempt.attempt_id if attempt else None, row.order_id
+            )
+
+    @asynccontextmanager
+    async def bind_order(
+        self, expected: Reservation, order_id: str
+    ) -> AsyncIterator[AsyncSession | None]:
+        """Atomically attach the provider ID and let the caller append Audit.
+
+        A repeat of the same binding yields None. A different binding or a
+        replaced reservation fails closed, including after a slow network read.
+        """
+        async with AsyncSession(self.engine) as session, session.begin():
+            conn = await session.connection()
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            row = await session.get(CheckoutRow, expected.mandate_id)
+            attempt = await session.get(CheckoutAttemptRow, expected.mandate_id)
+            if (
+                row is None
+                or row.amount_paise != expected.amount_paise
+                or (attempt.attempt_id if attempt else None) != expected.attempt_id
+            ):
+                raise VaultError("reservation_changed")
+            if row.order_id == order_id:
+                yield None
+                return
+            if row.order_id is not None:
+                raise VaultError("order_conflict")
             row.order_id = order_id
-            await session.commit()
+            try:
+                await session.flush()
+            except IntegrityError as exc:
+                raise VaultError("order_conflict") from exc
+            yield session
+
+    async def record_order(self, mandate_id: str, order_id: str) -> None:
+        """Import a known mapping for existing callers that seed test data."""
+        reservation = await self.get_reservation(mandate_id)
+        if not reservation or reservation.order_id is not None:
+            raise VaultError("order_not_pending")
+        async with self.bind_order(reservation, order_id):
+            pass
 
     async def apply_payment_update(
         self,
@@ -153,13 +217,17 @@ class Vault:
         stmt = select(CheckoutRow).where(CheckoutRow.order_id == order_id)
         order = (await session.exec(stmt)).first()
         if order is None:
-            # A notification can beat record_order(). An amount match is only
+            # A notification can beat bind_order(). An amount match is only
             # a reason to request redelivery, never authority to apply payment.
             if isinstance(amount, int) and currency == "INR":
-                pending = select(CheckoutRow.mandate_id).where(
-                    col(CheckoutRow.order_id).is_(None),
-                    CheckoutRow.amount_paise == amount,
-                ).limit(1)
+                pending = (
+                    select(CheckoutRow.mandate_id)
+                    .where(
+                        col(CheckoutRow.order_id).is_(None),
+                        CheckoutRow.amount_paise == amount,
+                    )
+                    .limit(1)
+                )
                 if (await session.exec(pending)).first() is not None:
                     raise VaultError("order_pending")
             raise VaultError("mandate_not_found")
