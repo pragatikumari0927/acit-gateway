@@ -41,6 +41,35 @@ jobs:
           docker cp "$container:/tmp/acit-dashboard.html" "$RUNNER_TEMP/acit-dashboard.html"
       - name: Check the dashboard offline in Chrome
         run: uv run --no-project --python 3.13 --with playwright==1.56.0 python tests/browser/dashboard.py "$RUNNER_TEMP/acit-dashboard.html"
+      - name: Benchmark checkout and race 64 copies offline in Docker
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          image=$(docker compose --env-file .env.example images -q app)
+          result="$RUNNER_TEMP/benchmark.json"
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            "$image" python -B -m src.benchmark --requests 100 --concurrency 1 8 32 \
+            --burst 64 --json > "$result"
+          jq -er '
+            "### Offline benchmark",
+            "",
+            "In-process ASGI, simulated provider, temporary SQLite on tmpfs. \(.requests_per_workload) samples per row.",
+            "",
+            "| Workers | Workload | Requests/s | p50 ms | p95 ms | p99 ms |",
+            "| ---: | --- | ---: | ---: | ---: | ---: |",
+            (.profiles[] | .concurrency as $n | .metrics | to_entries[] |
+              "| \($n) | \(.key) | \(.value.rps) | \(.value.p50_ms) | \(.value.p95_ms) | \(.value.p99_ms) |"),
+            "",
+            "Stress passed with \(.stress.burst_size) copies per burst and \(.stress.audit_events) verified events."
+          ' "$result" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Save offline timing samples and stress results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offline-benchmark
+          path: ${{ runner.temp }}/benchmark.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Stop the test container
         if: always()
         run: docker compose --env-file .env.example down --volumes

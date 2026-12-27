@@ -72,6 +72,10 @@ Review reproduced three more cases. A worker could receive an expired request af
 
 The [explorer](../README.md#explore-the-audit-trail) replays six signed scenarios in an isolated process and consumes the same verified export as the API. The portable HTML rechecks the links locally and accepts local JSON files. [Browser checks](../tests/browser/dashboard.py) cover keyboard navigation, altered data, legacy records, mobile widths and export round trips. This supplies reproducible local evidence only. Provider verification remains separate.
 
+## Offline performance and concurrency
+
+The [benchmark](BENCHMARKS.md) and explorer share an isolated SDK transport. Each worker count gets a fresh SQLite file. Tests check individual response codes, stored payment IDs and Audit events before reporting timings. A separate 64-way stress run checks one order and one capture per Mandate, including recovery after a lost reply. CI checks correctness and records timings for comparison across runs.
+
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.
