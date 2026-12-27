@@ -31,7 +31,7 @@ dev = [
     "ruff==0.1.0",
     "mypy==1.7.0",
     "hypothesis==6.92.0",
-    "bandit==1.7.5",
+    "bandit==1.9.4",
     "sqlite-utils==3.37.0",
 ]
 

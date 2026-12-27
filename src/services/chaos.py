@@ -25,7 +25,7 @@ class ChaosInjector:
     ) -> None:
         self.enabled = enabled
         self.failure_rate = failure_rate
-        self._rng = rng if rng is not None else random.Random()
+        self._rng = rng if rng is not None else random.SystemRandom()
 
     def should_fail(self) -> bool:
         """Return True when a fault should be injected for the next call."""
