@@ -27,6 +27,12 @@ Check both the HTTP status and `allowed`. A policy Refusal returns HTTP 200. The
 | `executor_failure` or `order_already_requested` | Stop automatic resubmission. Try [order reconciliation](SPEC.md#order-reconciliation) and check the original receipt in the test dashboard. A lost response can leave an order at the provider |
 | 409 on verified Audit export | Preserve the database and investigate the failed chain before trusting the export |
 
+## Sandbox verification
+
+For `Test credentials required`, check that the [sandbox workflow](../.github/workflows/razorpay-sandbox.yml) can access both `RAZORPAY_TEST_KEY_ID` and `RAZORPAY_TEST_KEY_SECRET`. This preflight exits before contacting Razorpay. Only the names belong in diagnostics.
+
+For `Sandbox verification failed`, inspect the test dashboard for a recently created ₹199 order before starting a new run. The verifier uses a temporary database. A rerun creates a fresh Mandate and can create another test order. A successful check leaves payment pending. The [offline demo](../README.md#run-the-demo) remains available without keys.
+
 ## Payment notifications
 
 Order creation leaves a payment pending. The server needs a signed test event for that order. The offline demo uses its own temporary database.

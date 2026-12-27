@@ -25,7 +25,7 @@ def require(condition: bool, message: str) -> None:
         raise SystemExit(message)
 
 
-async def checkout(client: httpx.AsyncClient, *, offline: bool) -> None:
+async def checkout(client: httpx.AsyncClient, *, offline: bool) -> tuple[str, dict]:
     """Exercise the same public API in the offline and Razorpay test demos."""
     from src.config import settings
 
@@ -146,6 +146,7 @@ async def checkout(client: httpx.AsyncClient, *, offline: bool) -> None:
         "Missing verified order evidence",
     )
     print(f"Audit chain verified  {len(rows)} events for this Mandate")
+    return mandate.mandate_id, result["payment"]
 
 
 async def offline_demo(directory: str) -> None:

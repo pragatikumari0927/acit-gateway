@@ -56,6 +56,20 @@ Order creation leaves payment pending. To observe a real test payment, complete 
 
 Local development creates `data/acit.db`. Compose uses the named volume `acit-data` so the non-root container can write SQLite on first boot. An older host `./data` directory stays intact and separate. Back up old data before migrating any test records. Use a fresh database for this demo because older builds did not store Razorpay order IDs.
 
+### Verify the Razorpay sandbox
+
+For a one-time provider check, supply `RAZORPAY_TEST_KEY_ID` and `RAZORPAY_TEST_KEY_SECRET` from the same [Razorpay test account](https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/) through a private environment. Keep them out of source code, shell history and issue comments. The command reads these two variables from the process environment. It uses temporary Merchant credentials, signing keys and SQLite storage.
+
+```sh
+uv run --locked python -m src.sandbox
+```
+
+Each run requests **one unpaid ₹199 test order**. The Gateway checks a signed cart, refuses a replay and verifies the Audit chain. The verifier reads the receipt and order ID back from Razorpay through the installed SDK and confirms that payment remains pending. This is an alternative to the interactive test-order command above. Running both creates two test orders. A failed check may already have reached Razorpay, so inspect the dashboard before retrying.
+
+The [sandbox workflow](.github/workflows/razorpay-sandbox.yml) runs the same check in an isolated container. Configure the two names as [GitHub Actions secrets](https://github.com/pragatikumari0927/acit-gateway/settings/secrets/actions). If both dedicated secrets are absent, the workflow also recognizes the existing `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` pair when the ID starts with `rzp_test_`. A maintainer can dispatch the workflow from `main` with confirmation. Before merge, only a push to `verify/razorpay-sandbox` with `[verify-sandbox]` in the head commit message opts in. Review the exact revision before triggering it. Pull request tests use simulated HTTP and receive no provider credentials.
+
+A successful run proves test order creation and readback. Completing payment in Checkout and receiving a signed event at a public HTTPS endpoint are separate checks.
+
 ## Recover a lost order response
 
 If checkout reports `executor_failure` or the connection drops, keep the original Mandate ID. The trusted Merchant can call `POST /v1/mandates/{mandate_id}/reconcile` with its `X-API-Key`. The following example uses the same environment as the server.

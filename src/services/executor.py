@@ -86,6 +86,14 @@ class PaymentExecutor:
         return result
 
     def find_order(self, receipt: str, amount: int, attempt_id: str | None) -> str:
+        """Return only the verified ID to the reconciliation path."""
+        result = self.fetch_verified_order(receipt, amount, attempt_id)
+        provider_id: str = result["id"]
+        return provider_id
+
+    def fetch_verified_order(
+        self, receipt: str, amount: int, attempt_id: str | None
+    ) -> dict[str, Any]:
         """Read only. Receipt search can include partial matches and truncated pages."""
         page = self._client.order.all({"receipt": receipt, "count": 100}, timeout=(3, 10))
         items = page.get("items") if isinstance(page, dict) else None
@@ -104,10 +112,10 @@ class PaymentExecutor:
         if not matches:
             raise LookupFailure("order_not_found")
         provider_id = _check_match(matches[0], receipt, amount, attempt_id)
-        fetched = self._client.order.fetch(provider_id, timeout=(3, 10))
+        fetched: dict[str, Any] = self._client.order.fetch(provider_id, timeout=(3, 10))
         if _check_match(fetched, receipt, amount, attempt_id) != provider_id:
             raise LookupFailure("order_mismatch")
-        return provider_id
+        return fetched
 
     def capture_payment(self, payment_id: str, amount: int) -> dict[str, Any]:
         """Capture a Razorpay payment (amount in paise)."""

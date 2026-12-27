@@ -71,3 +71,7 @@ Review reproduced three more cases. A worker could receive an expired request af
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.
+
+## Razorpay test verification
+
+The [sandbox verifier](../src/sandbox.py) uses temporary service credentials and a single unpaid test order. A successful run requires independent provider readback. The [isolated tests](../tests/integration/test_sandbox.py) intercept SDK HTTP and cannot count as evidence of a successful authenticated run. Never infer a payment or webhook delivery from the sandbox job.
