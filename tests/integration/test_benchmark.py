@@ -81,7 +81,7 @@ def test_offline_benchmark_reports_validated_samples_and_stress(tmp_path: Path) 
         assert case["capture"] == {"applied": 1, "already_processed": 15}
         assert case["payment_status"] == "captured"
     assert stress["normal"]["provider_gets"] == 0
-    assert 2 <= stress["lost_reply"]["provider_gets"] <= 32
+    assert stress["lost_reply"]["provider_gets"] == 2
     assert stress["lost_reply"]["peak_in_flight"]["recovery"] == 16
     assert stress["lost_reply"]["early_event"] == "order_pending"
     assert stress["lost_reply"]["recovery"] == {"reconciled": 1, "already_recorded": 15}

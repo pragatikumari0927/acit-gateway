@@ -308,9 +308,8 @@ async def _stress(directory: Path, size: int) -> dict[str, Any]:
                 calls == ["POST"] + ["GET"] * reads and mid in provider.orders,
                 "Expected one provider POST per Mandate",
             )
-            # A concurrent reader may see the completed binding and need no lookup.
             if lost:
-                _check(2 <= reads <= 2 * size and reads % 2 == 0, "Incomplete recovery lookup")
+                _check(reads == 2, "Expected one receipt lookup and one order verification")
             else:
                 _check(reads == 0, "Unexpected provider lookup")
             report[mid] = {

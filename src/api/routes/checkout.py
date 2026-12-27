@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
@@ -21,7 +21,7 @@ from src.models.proposal import CheckoutExecuteResult, PolicyResult, Proposal
 from src.services.audit import AuditLogger
 from src.services.checkout import run_execute
 from src.services.executor import LookupFailure, PaymentExecutor
-from src.services.reconciliation import ReconciliationResult, reconcile_order
+from src.services.reconciliation import OrderReconciler, ReconciliationResult
 from src.services.firewall import PromptFirewall
 from src.services.policy import PolicyEngine
 from src.services.vault import Vault
@@ -86,6 +86,7 @@ async def execute_checkout(
 
 @router.post("/mandates/{mandate_id}/reconcile")
 async def reconcile(
+    request: Request,
     mandate_id: str,
     expected_order_id: str | None = None,
     vault: Vault = Depends(get_vault),
@@ -93,8 +94,9 @@ async def reconcile(
     audit: AuditLogger = Depends(get_audit),
 ) -> ReconciliationResult:
     """Recover a missing Razorpay order ID. Legacy reservations require expected_order_id."""
+    reconciler: OrderReconciler = request.app.state.reconciler
     try:
-        return await reconcile_order(mandate_id, expected_order_id, vault, executor, audit)
+        return await reconciler.reconcile(mandate_id, expected_order_id, vault, executor, audit)
     except LookupFailure as exc:
         reason = str(exc)
         code = {
