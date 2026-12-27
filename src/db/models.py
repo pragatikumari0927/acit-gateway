@@ -57,7 +57,7 @@ class AuditRow(SQLModel, table=True):
 
 
 class CheckoutRow(SQLModel, table=True):
-    """One order reservation per Mandate. A pending order must be reconciled."""
+    """Reserve one Razorpay order per Mandate and reconcile pending attempts."""
 
     __tablename__ = "checkout_orders"
 

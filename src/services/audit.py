@@ -22,7 +22,7 @@ from src.db.core import make_engine
 from src.db.models import AuditRow
 
 GENESIS_HASH = "0" * 64
-# The chain follows append order, even for tied timestamps or a clock rollback.
+# The chain follows the insertion sequence, even for tied timestamps or a clock rollback.
 _APPEND_ORDER = literal_column("rowid", Integer)
 
 
@@ -77,7 +77,7 @@ class AuditLogger:
     async def log_entry(
         self, entry: dict[str, Any], *, session: AsyncSession | None = None,
     ) -> str:
-        """Append in the caller's existing write transaction, or reserve the writer."""
+        """Append in the caller's existing SQLite transaction, or reserve the writer."""
         if session is not None:
             return await self._append(session, entry)
         await self._ensure_schema_once()

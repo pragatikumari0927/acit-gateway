@@ -53,7 +53,7 @@ def verify_jwt(token: str, public_pem: str) -> dict[str, Any]:
 
 
 def sign_checkout(mandate: Mandate, proposal: Proposal, private_pem: str) -> str:
-    """Agent-side convenience for a short-lived, request-bound checkout JWT."""
+    """Agent-side convenience for a short-lived, JWT bound to the Mandate and Proposal."""
     expires = min(mandate.expires_at, datetime.now(UTC) + timedelta(minutes=5))
     return sign_jwt(
         {

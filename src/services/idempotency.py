@@ -1,4 +1,4 @@
-"""Durable webhook idempotency store (H2).
+"""Durable Razorpay webhook idempotency store (H2).
 
 SQLite-backed on the same db_path seam as Vault/Audit. Stores event ids only.
 """

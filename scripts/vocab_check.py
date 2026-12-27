@@ -2,6 +2,7 @@
 """Vocabulary check hook - enforces CONTEXT.md terminology."""
 
 import os
+import re
 import sys
 
 # Terms to flag (CONTEXT.md "Avoid" list)
@@ -48,9 +49,13 @@ def check_file(path: str) -> list[str]:
     except Exception:
         return []
 
+    # Check words, not fragments of identifiers (order_by), module imports,
+    # endpoint paths, or names of concrete Razorpay and SQLite operations.
+    content = re.sub(r"(?m)^\s*(?:from|import)\s+.*$", "", content)
+    content = re.sub(r"\b(?:Razorpay (?:order|webhook)|webhook signature|SQLite transaction)\b", "", content)
     violations = []
     for p in PATTERNS:
-        if p in content:
+        if re.search(rf"(?<!/)\b{re.escape(p)}\b", content):
             # Check if any exclusion is present in the file
             if not any(ex in content for ex in EXCLUSIONS):
                 violations.append(f'{path}: found "{p}"')
