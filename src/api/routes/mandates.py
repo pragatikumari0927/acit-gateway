@@ -16,7 +16,8 @@ router = APIRouter(dependencies=[Depends(require_merchant)])
 
 
 class AgentRegistration(BaseModel):
-    agent_id: str = Field(min_length=1)
+    # Each registered ID must be addressable by the denylist route.
+    agent_id: str = Field(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.:-]*$")
     public_key_pem: str = Field(min_length=1, max_length=4096)
 
 

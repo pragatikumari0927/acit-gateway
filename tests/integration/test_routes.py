@@ -389,6 +389,17 @@ async def test_merchant_reads_require_key(api, path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id", ["a/b", ".", "..", " "])
+async def test_registration_rejects_ids_unusable_in_denylist_path(api, agent_id):
+    client, *_ = api
+    _, public = generate_es256_keypair()
+    response = await client.post(
+        "/v1/agents", json={"agent_id": agent_id, "public_key_pem": public}
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_register_and_revoke_via_http(api) -> None:
     client, *_ = api
     _, public = generate_es256_keypair()
