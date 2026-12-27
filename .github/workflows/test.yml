@@ -20,5 +20,16 @@ jobs:
           python-version: "3.13"
           enable-cache: true
       - run: uv sync --extra dev --locked
-      - run: uv run ruff check src tests
-      - run: uv run pytest -q
+      - run: uv run --locked --extra dev ruff check src tests scripts/vocab_check.py
+      - run: uv run --locked --extra dev mypy src
+      - run: uv run --locked --extra dev bandit -q -r src
+      - run: uv run --locked --extra dev python scripts/vocab_check.py
+      - run: uv run --locked --extra dev pytest -q --cov=src --cov-fail-under=80
+      - name: Start a fresh non-root container and run the offline demo
+        run: |
+          docker compose --env-file .env.example up --build --wait --wait-timeout 120
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          docker compose --env-file .env.example exec -T app python -m src.demo
+      - name: Stop the test container
+        if: always()
+        run: docker compose --env-file .env.example down --volumes
