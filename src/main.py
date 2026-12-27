@@ -55,7 +55,7 @@ def verify_razorpay_webhook_signature(body: str | bytes, signature: str, secret:
     key = secret.encode("utf-8")
     msg = body if isinstance(body, bytes) else body.encode("utf-8")
     generated_signature = hmac.new(key=key, msg=msg, digestmod=hashlib.sha256).hexdigest()
-    return hmac.compare_digest(generated_signature, signature)
+    return hmac.compare_digest(generated_signature.encode(), signature.encode())
 
 
 # --- MCP Models ---
@@ -265,7 +265,8 @@ async def razorpay_webhook(
             media_type="application/json",
         )
 
-    event_id = event_idempotency_key(payload)
+    provider_id = request.headers.get("X-Razorpay-Event-Id")
+    event_id = f"razorpay:{provider_id}" if provider_id else event_idempotency_key(payload)
     if not await store.mark(event_id):
         return Response(
             content='{"status": "already_processed"}',

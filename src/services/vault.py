@@ -130,11 +130,13 @@ class Vault:
         """
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
+            conn = await session.connection()
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
             row = await session.get(MandateRow, mandate_id)
             if row is None:
                 return "missing"
             mandate = Mandate.model_validate_json(row.payload)
-            if mandate.payment_status == "captured" and payment_status == "failed":
+            if mandate.payment_status == "captured":
                 return "already_captured"
             mandate.payment_status = payment_status
             if last_payment_id is not None:
