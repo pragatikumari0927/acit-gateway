@@ -262,22 +262,9 @@ async def razorpay_webhook(
 
     provider_id = request.headers.get("X-Razorpay-Event-Id")
     event_id = f"razorpay:{provider_id}" if provider_id else event_idempotency_key(payload)
-    if not await store.mark(event_id):
-        return Response(
-            content='{"status": "already_processed"}',
-            media_type="application/json",
-        )
-
-    try:
-        result = await apply_verified_event(
-            vault=vault,
-            audit=audit,
-            payload=payload,
-            event_id=event_id,
-        )
-    except Exception:
-        await store.unmark(event_id)
-        raise
+    result = await apply_verified_event(
+        store=store, vault=vault, audit=audit, payload=payload, event_id=event_id,
+    )
     return Response(content=json.dumps(result), media_type="application/json")
 
 

@@ -6,6 +6,7 @@ import pytest
 
 from src.models.mandate import Mandate, Protocol
 from src.services.audit import AuditLogger
+from src.services.idempotency import IdempotencyStore
 from src.services.vault import Vault
 from src.services.webhook_apply import apply_verified_event, event_idempotency_key
 
@@ -71,9 +72,11 @@ async def test_failed_event_does_not_overwrite_captured_payment(tmp_path):
     db = tmp_path / "wh-order.db"
     vault = Vault(db)
     audit = AuditLogger(db)
+    store = IdempotencyStore(db)
     await _store_order(vault, _mandate("man_cap"))
 
     captured = await apply_verified_event(
+        store=store,
         vault=vault,
         audit=audit,
         payload=_payload("payment.captured", "man_cap", "pay_ok"),
@@ -82,6 +85,7 @@ async def test_failed_event_does_not_overwrite_captured_payment(tmp_path):
     assert captured == {"status": "applied"}
 
     failed = await apply_verified_event(
+        store=store,
         vault=vault,
         audit=audit,
         payload=_payload("payment.failed", "man_cap", "pay_late"),
@@ -100,9 +104,11 @@ async def test_captured_event_can_follow_failed_payment(tmp_path):
     db = tmp_path / "wh-promote.db"
     vault = Vault(db)
     audit = AuditLogger(db)
+    store = IdempotencyStore(db)
     await _store_order(vault, _mandate("man_fail"))
 
     failed = await apply_verified_event(
+        store=store,
         vault=vault,
         audit=audit,
         payload=_payload("payment.failed", "man_fail", "pay_fail"),
@@ -111,6 +117,7 @@ async def test_captured_event_can_follow_failed_payment(tmp_path):
     assert failed == {"status": "applied"}
 
     captured = await apply_verified_event(
+        store=store,
         vault=vault,
         audit=audit,
         payload=_payload("payment.captured", "man_fail", "pay_ok"),
@@ -129,6 +136,7 @@ async def test_payment_update_does_not_revert_other_mandate_fields(tmp_path):
     db = tmp_path / "wh-fields.db"
     vault = Vault(db)
     audit = AuditLogger(db)
+    store = IdempotencyStore(db)
     original = _mandate("man_fields")
     lowered = original.model_copy(update={"max_amount_paise": 1_000})
     await _store_order(vault, lowered)
@@ -137,6 +145,7 @@ async def test_payment_update_does_not_revert_other_mandate_fields(tmp_path):
         await vault.store_mandate(original)
 
     result = await apply_verified_event(
+        store=store,
         vault=vault,
         audit=audit,
         payload=_payload("payment.captured", "man_fields", "pay_fields"),

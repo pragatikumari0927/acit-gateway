@@ -74,35 +74,36 @@ class AuditLogger:
             return GENESIS_HASH
         return row.entry_hash
 
-    async def log_entry(self, entry: dict[str, Any]) -> str:
-        """Append an audit entry. Returns the entry_id.
-
-        Required keys: action, outcome. Optional: agent_id, mandate_id,
-        request_hash, response_hash, metadata_json, timestamp, entry_id.
-        """
+    async def log_entry(
+        self, entry: dict[str, Any], *, session: AsyncSession | None = None,
+    ) -> str:
+        """Append in the caller's existing write transaction, or reserve the writer."""
+        if session is not None:
+            return await self._append(session, entry)
         await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
-            # Reserve the SQLite writer before reading the tail across workers.
-            conn = await session.connection()
+        async with AsyncSession(self.engine) as writer, writer.begin():
+            conn = await writer.connection()
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            entry_id = entry.get("entry_id") or str(uuid.uuid4())
-            timestamp = entry.get("timestamp") or datetime.now(UTC).isoformat()
-            previous_hash = await self._last_entry_hash(session)
-            record = {
-                "entry_id": entry_id,
-                "timestamp": timestamp,
-                "agent_id": entry.get("agent_id"),
-                "mandate_id": entry.get("mandate_id"),
-                "action": entry["action"],
-                "outcome": entry["outcome"],
-                "request_hash": entry.get("request_hash"),
-                "response_hash": entry.get("response_hash"),
-                "metadata_json": entry.get("metadata_json"),
-                "previous_hash": previous_hash,
-            }
-            record["entry_hash"] = _compute_entry_hash(record)
-            session.add(AuditRow(**record))
-            await session.commit()
+            return await self._append(writer, entry)
+
+    async def _append(self, session: AsyncSession, entry: dict[str, Any]) -> str:
+        entry_id = entry.get("entry_id") or str(uuid.uuid4())
+        timestamp = entry.get("timestamp") or datetime.now(UTC).isoformat()
+        previous_hash = await self._last_entry_hash(session)
+        record = {
+            "entry_id": entry_id,
+            "timestamp": timestamp,
+            "agent_id": entry.get("agent_id"),
+            "mandate_id": entry.get("mandate_id"),
+            "action": entry["action"],
+            "outcome": entry["outcome"],
+            "request_hash": entry.get("request_hash"),
+            "response_hash": entry.get("response_hash"),
+            "metadata_json": entry.get("metadata_json"),
+            "previous_hash": previous_hash,
+        }
+        record["entry_hash"] = _compute_entry_hash(record)
+        session.add(AuditRow(**record))
         return entry_id
 
     async def verify_chain(self, rows: list[AuditRow] | None = None) -> bool:

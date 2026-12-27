@@ -110,42 +110,32 @@ class Vault:
             row.order_id = order_id
             await session.commit()
 
-    async def get_order(self, order_id: str) -> CheckoutRow | None:
-        """Find the checkout corresponding to this Razorpay order."""
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
-            stmt = select(CheckoutRow).where(CheckoutRow.order_id == order_id)
-            return (await session.exec(stmt)).first()
-
     async def apply_payment_update(
         self,
-        mandate_id: str,
+        session: AsyncSession,
+        order_id: str,
+        amount: int,
+        currency: str,
         payment_status: str,
-        last_payment_id: str | None,
-    ) -> str:
-        """Write only payment_status and last_payment_id on the stored payload.
-
-        Never moves a captured payment back to failed. Other stored mandate
-        fields are kept as they currently are in the database.
-        Returns "applied", "already_captured", or "missing".
-        """
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
-            conn = await session.connection()
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            row = await session.get(MandateRow, mandate_id)
-            if row is None:
-                return "missing"
-            mandate = Mandate.model_validate_json(row.payload)
-            if mandate.payment_status == "captured":
-                return "already_captured"
-            mandate.payment_status = payment_status
-            if last_payment_id is not None:
-                mandate.last_payment_id = last_payment_id
-            row.payload = mandate.model_dump_json()
-            session.add(row)
-            await session.commit()
-        return "applied"
+        payment_id: str,
+    ) -> Mandate:
+        """Apply a payment inside the SQLite transaction that claimed its event."""
+        stmt = select(CheckoutRow).where(CheckoutRow.order_id == order_id)
+        order = (await session.exec(stmt)).first()
+        if order is None:
+            raise VaultError("mandate_not_found")
+        if amount != order.amount_paise or currency != "INR":
+            raise VaultError("order_mismatch")
+        row = await session.get(MandateRow, order.mandate_id)
+        if row is None:
+            raise VaultError("mandate_not_found")
+        mandate = Mandate.model_validate_json(row.payload)
+        if mandate.payment_status == "captured":
+            raise VaultError("already_captured")
+        mandate.payment_status = payment_status
+        mandate.last_payment_id = payment_id
+        row.payload = mandate.model_dump_json()
+        return mandate
 
     async def verify_signature(self, token: str, agent_id: str) -> dict[str, Any]:
         await self._ensure_schema_once()

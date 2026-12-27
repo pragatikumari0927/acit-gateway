@@ -559,3 +559,28 @@ def test_provider_order_mapping_and_event_ids(isolated_webhook_services) -> None
     assert [row.outcome for row in rows] == ["failed", "failed", "captured"]
     assert json.loads(rows[-1].metadata_json)["order_id"] == "order_bound"
     assert asyncio.run(audit.verify_chain())
+
+
+def test_payment_and_event_roll_back_if_audit_cannot_append(
+    isolated_webhook_services, monkeypatch,
+) -> None:
+    import asyncio
+    from src.main import app
+
+    vault = isolated_webhook_services["vault"]
+    audit = isolated_webhook_services["audit"]
+    store = isolated_webhook_services["store"]
+    asyncio.run(_store_order(vault, _mandate()))
+
+    async def unavailable(*args, **kwargs):
+        raise OSError("storage unavailable")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    payload = _make_webhook_payload()
+    with monkeypatch.context() as fault:
+        fault.setattr(audit, "log_entry", unavailable)
+        assert _post_signed(client, payload).status_code == 500
+    assert not asyncio.run(store.seen("payment.captured:pay_test123"))
+    assert asyncio.run(vault.get_mandate("order_test456")).payment_status is None
+    assert _post_signed(client, payload).json()["status"] == "applied"
+    assert [row.outcome for row in asyncio.run(audit.get_full_chain())] == ["captured"]
