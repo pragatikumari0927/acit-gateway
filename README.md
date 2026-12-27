@@ -56,6 +56,28 @@ Order creation leaves payment pending. To observe a real test payment, complete 
 
 Local development creates `data/acit.db`. Compose uses the named volume `acit-data` so the non-root container can write SQLite on first boot. An older host `./data` directory stays intact and separate. Back up old data before migrating any test records. Use a fresh database for this demo because older builds did not store Razorpay order IDs.
 
+## Recover a lost order response
+
+If checkout reports `executor_failure` or the connection drops, keep the original Mandate ID. The trusted Merchant can call `POST /v1/mandates/{mandate_id}/reconcile` with its `X-API-Key`. The following example uses the same environment as the server.
+
+```python
+import httpx
+from src.config import settings
+
+mandate_id = input("Original Mandate ID: ")
+response = httpx.post(
+    f"http://127.0.0.1:8000/v1/mandates/{mandate_id}/reconcile",
+    headers={"X-API-Key": settings.API_KEY},
+    timeout=35,
+    trust_env=False,
+)
+print(response.status_code, response.json())
+```
+
+The Gateway reads Razorpay twice, first by receipt and then by ID. A verified match restores the mapping and returns `reconciled`. A repeat returns `already_recorded` from SQLite. Neither result confirms payment. A signed webhook still has to arrive.
+
+If no unique match can be confirmed, the reservation stays blocked. Check the test dashboard before authorizing any new attempt. For a legacy reservation without a saved attempt marker, independently verify the receipt and supply `expected_order_id` as a query parameter. See [reconciliation outcomes](docs/SPEC.md#order-reconciliation) and the [lost-response test](tests/integration/test_reconciliation.py).
+
 ## Integrate an Agent
 
 The trusted Merchant backend keeps `API_KEY` and adds it as `X-API-Key`. The Agent supplies its signed request and public key. Never give an untrusted Agent the Merchant or Audit key. The [working client](src/demo.py) acts out the separate roles in one process.
@@ -85,6 +107,6 @@ uv run --locked python scripts/vocab_check.py
 uv build
 ```
 
-The chaos tests interrupt the Razorpay adapter before dispatch. A confirmed pre-dispatch failure permits one retry. A lost network response could mean that the provider created the order. The gateway keeps the reservation in that case. Reconcile the receipt in the Razorpay test dashboard before authorizing another attempt.
+The chaos tests interrupt the Razorpay adapter before dispatch. A confirmed pre-dispatch failure permits one retry. A lost network response could mean that the provider created the order. The gateway keeps the reservation in that case. Use the [recovery endpoint](#recover-a-lost-order-response) before authorizing another attempt.
 
 The [architecture](docs/ARCHITECTURE.md) explains the gates, SQLite transactions and audit limits. See [security guidance](SECURITY.md) for private reporting. ACIT began as a project for the Razorpay AI Buildathon and continues as an independent student project.

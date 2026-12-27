@@ -128,6 +128,7 @@ The service runs on port 8000. Open `/docs` for the request schemas. The [execut
 | POST | `/v1/mandates/store` | Merchant | Persist approved Mandate bounds |
 | POST | `/v1/mandates/validate`, `/v1/mandates/revoke` | Merchant | Submit an object containing `mandate_id` |
 | GET | `/v1/mandates/{mandate_id}` | Merchant | Read bounds and subsequent payment state |
+| POST | `/v1/mandates/{mandate_id}/reconcile` | Merchant | Recover a reserved test order by receipt and ID |
 | POST | `/v1/checkout/propose` | Merchant | Evaluate a Proposal without submitting an order |
 | POST | `/v1/envelopes`, `/v1/checkout/execute` | Merchant and Agent | Send `protocol`, `envelope` and `proposal` |
 | GET | `/v1/audit/mandate/{mandate_id}` | Merchant | Read a Mandate's entries without global verification |
@@ -154,6 +155,20 @@ Checkout returns `mandate_id`, `allowed`, `reason_code`, `violations` and `payme
 Invalid Merchant keys return 401, insufficient export privileges return 403, and invalid request schemas return 422. These are HTTP errors before checkout evaluation. Replacing approved bounds or exporting a failed audit chain returns 409.
 
 A valid payment event that arrives before the order ID is stored may return HTTP 503 with `order_pending`. Its event ID remains available for redelivery. A saved order ID, exact amount and currency are required to apply a payment. A duplicate committed event returns `already_processed`.
+
+### Order reconciliation
+
+`POST /v1/mandates/{mandate_id}/reconcile` accepts the Merchant key and an optional `expected_order_id` query parameter. It reads the existing reservation even if authorization has since expired or been withdrawn. It never submits another order, authorizes new spending, releases the reservation or records a payment.
+
+| HTTP | Result | Operator action |
+| --- | --- | --- |
+| 200 | `status` is `reconciled` or `already_recorded`, with `mandate_id` and `order_id` | Check the signed payment event separately |
+| 404 | `reservation_not_found` | Check the database and original Mandate ID |
+| 409 | `confirmation_required` | For an older reservation, confirm the order in the test dashboard and include its ID as `expected_order_id` |
+| 409 | `order_not_found`, `order_ambiguous`, `order_mismatch`, `reservation_changed` or `order_conflict` | Preserve the reservation and investigate. Absence from a search cannot prove a request was never dispatched |
+| 502 / 503 | Malformed provider response or provider unavailable | Retry the reconciliation request later |
+
+New requests include a random correlation value in `notes.acit_attempt`. [Receipt search](https://razorpay.com/docs/api/orders/fetch-all/) can include substring matches. The Gateway requires exactly one exact receipt, rejects a full page of 100, and [fetches the order by ID](https://razorpay.com/docs/api/orders/fetch-with-id/) to confirm the receipt, integer amount, INR and marker. A note alone cannot establish a match. Use one test account and globally unique Mandate IDs. Only the authenticated provider response is used for recovery.
 
 ## 6. Security
 

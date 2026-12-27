@@ -92,7 +92,11 @@ async def test_pre_dispatch_failure_can_be_resubmitted_after_recovery(tmp_path) 
     await vault.store_mandate(mandate)
     audit = AuditLogger(db)
     client = MagicMock()
-    client.order.create.return_value = {"id": "order_recovered", "currency": "INR", "amount": 19900}
+    client.order.create.side_effect = lambda payload, **kw: {
+        **payload,
+        "id": "order_recovered",
+        "entity": "order",
+    }
     chaos = ChaosInjector(enabled=True, failure_rate=1)
     executor = PaymentExecutor(client=client, chaos=chaos)
 

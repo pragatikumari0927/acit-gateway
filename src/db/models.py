@@ -64,3 +64,14 @@ class CheckoutRow(SQLModel, table=True):
     mandate_id: str = Field(primary_key=True)
     amount_paise: int
     order_id: str | None = Field(default=None, unique=True)
+
+
+class CheckoutAttemptRow(SQLModel, table=True):
+    """Correlation for new reservations, without rewriting legacy checkout_orders."""
+
+    __tablename__ = "checkout_attempts"
+
+    mandate_id: str = Field(
+        primary_key=True, foreign_key="checkout_orders.mandate_id", ondelete="CASCADE"
+    )
+    attempt_id: str

@@ -24,7 +24,7 @@ Check both the HTTP status and `allowed`. A policy Refusal returns HTTP 200. The
 | `mandate_invalid` | Check that stored bounds match the envelope and that the Mandate and Agent remain authorized |
 | `idpi_detected` | Inspect envelope and Proposal fields for hidden instructions or invisible characters. See the [Firewall decision](adr/0004-refuse-invisible-characters.md) |
 | `over_limit` or a Catalog mismatch | Compare SKU, quantities, unit amounts and discounts in paise. Stay within the approved bounds |
-| `executor_failure` or `order_already_requested` | Stop automatic resubmission. Check the Mandate ID as a receipt in the Razorpay test dashboard. A lost response can leave an order at the provider |
+| `executor_failure` or `order_already_requested` | Stop automatic resubmission. Try [order reconciliation](SPEC.md#order-reconciliation) and check the original receipt in the test dashboard. A lost response can leave an order at the provider |
 | 409 on verified Audit export | Preserve the database and investigate the failed chain before trusting the export |
 
 ## Payment notifications

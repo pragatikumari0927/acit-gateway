@@ -15,6 +15,7 @@ Run `uv run --locked python -m src.demo` for a credential-free example. It uses 
 | HTTP authentication, Agent registration and revocation | [Dependencies](../src/api/dependencies.py) and [routes](../src/api/routes/) | [Route tests](../tests/integration/test_routes.py) |
 | Envelope parsing, signature binding, Guardrails and execution | [Checkout](../src/services/checkout.py) | [Checkout tests](../tests/unit/test_checkout.py) |
 | Order reservations, expiry and Agent denial | [Vault](../src/services/vault.py) | [Vault tests](../tests/unit/test_vault.py) |
+| Recovery after a lost response | [Reconciliation](../src/services/reconciliation.py) | [Recovery tests](../tests/integration/test_reconciliation.py) |
 | Verified payment events and redelivery | [Webhook handler](../src/main.py) and [application](../src/services/webhook_apply.py) | [Webhook tests](../tests/integration/test_webhooks.py) |
 | SHA-256 chain and verified export | [Audit](../src/services/audit.py) | [Audit tests](../tests/unit/test_audit.py) |
 | Provider faults | [Executor](../src/services/executor.py) | [Chaos tests](../tests/chaos/) |
