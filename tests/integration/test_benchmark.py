@@ -117,7 +117,8 @@ async def altered(self, url, **kwargs):
     response = await original(self, url, **kwargs)
     if url == "/v1/envelopes" and response.json().get("reason_code") == "over_limit":
         mid = response.json()["mandate_id"]
-        payment = {"id": "order_" + mid, "amount": 19900, "currency": "INR"}
+        amount = kwargs["json"]["proposal"]["quoted_total_paise"]
+        payment = {"id": "order_" + mid, "amount": amount, "currency": "INR"}
         data = {"mandate_id": mid, "allowed": True, "reason_code": None, "payment": payment}
         return httpx.Response(200, json=data, request=response.request)
     return response

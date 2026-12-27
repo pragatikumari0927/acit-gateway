@@ -20,11 +20,10 @@ from typing import Any
 import httpx
 
 from src.demo import configure_offline, simulate_payment
-from src.models import Mandate, OrderItem, Proposal, Protocol
+from src.models import CatalogItem, Mandate, OrderItem, Proposal, Protocol
 from src.offline import OfflineOrders, offline_client
 from src.utils.crypto import generate_es256_keypair, sign_checkout
 
-_PRICE = 19900
 _AGENT = "bench-agent"
 
 
@@ -39,6 +38,7 @@ class SignedRequest:
 
     mandate_id: str
     body: dict[str, Any]
+    amount_paise: int
     token: str = field(repr=False)
 
     async def submit(self, client: httpx.AsyncClient) -> str:
@@ -53,7 +53,7 @@ class SignedRequest:
             payment = data["payment"]
             _check(
                 payment["id"] == f"order_{self.mandate_id}"
-                and payment["amount"] == _PRICE
+                and payment["amount"] == self.amount_paise
                 and payment["currency"] == "INR"
                 and data["reason_code"] is None,
                 "Unexpected order",
@@ -64,14 +64,15 @@ class SignedRequest:
 
 
 async def _prepare(
-    client: httpx.AsyncClient, mid: str, key: str
+    client: httpx.AsyncClient, mid: str, key: str, offer: CatalogItem
 ) -> tuple[SignedRequest, SignedRequest]:
+    price = offer.unit_amount_paise
     mandate = Mandate(
         mandate_id=mid,
         agent_id=_AGENT,
         protocol=Protocol.AP2,
-        max_amount_paise=_PRICE,
-        sku_allowlist=["SKU-001"],
+        max_amount_paise=price,
+        sku_allowlist=[offer.sku],
         expires_at=datetime.now(UTC) + timedelta(minutes=10),
     )
     (await client.post("/v1/mandates/store", json=mandate.authority())).raise_for_status()
@@ -80,24 +81,26 @@ async def _prepare(
         proposal = Proposal(
             mandate_id=mid,
             merchant_id="m_test",
-            quoted_total_paise=quantity * _PRICE,
-            items=[OrderItem(sku="SKU-001", quantity=quantity, unit_amount_paise=_PRICE)],
+            quoted_total_paise=quantity * price,
+            items=[OrderItem(sku=offer.sku, quantity=quantity, unit_amount_paise=price)],
         )
         body = {
             "protocol": "ap2",
             "envelope": mandate.authority(),
             "proposal": proposal.model_dump(mode="json", by_alias=True),
         }
-        return SignedRequest(mid, body, sign_checkout(mandate, proposal, key))
+        return SignedRequest(mid, body, quantity * price, sign_checkout(mandate, proposal, key))
 
     return signed(2), signed(1)
 
 
-async def _enroll(client: httpx.AsyncClient) -> str:
+async def _setup(client: httpx.AsyncClient) -> tuple[str, CatalogItem]:
     private, public = generate_es256_keypair()
     response = await client.post("/v1/agents", json={"agent_id": _AGENT, "public_key_pem": public})
     response.raise_for_status()
-    return private
+    catalog = await client.get("/v1/catalog", params={"merchant_id": "m_test"})
+    catalog.raise_for_status()
+    return private, CatalogItem.model_validate(catalog.json()["items"][0])
 
 
 async def _measure(
@@ -140,7 +143,7 @@ async def _measure(
     }
 
 
-async def _audit(client: httpx.AsyncClient, expected: dict[str, Counter[str]]) -> int:
+async def _audit(client: httpx.AsyncClient, expected: dict[str, Counter[str]], price: int) -> int:
     """Verify the whole chain and the exact decision multiset for each Mandate."""
     from src.config import settings
 
@@ -162,7 +165,7 @@ async def _audit(client: httpx.AsyncClient, expected: dict[str, Counter[str]]) -
             if outcome == "captured":
                 _check(meta["payment_id"] == f"pay_order_{mid}_captured", "Misattributed capture")
             else:
-                _check(meta["amount_paise"] == _PRICE and meta["currency"] == "INR", "Wrong amount")
+                _check(meta["amount_paise"] == price and meta["currency"] == "INR", "Wrong amount")
         actual[mid][f"{row['action']}/{outcome}"] += 1
     _check(actual == expected, "Unexpected or missing Audit events")
     return len(export["entries"])
@@ -183,8 +186,8 @@ async def _verify_payment(client: httpx.AsyncClient, mid: str, *, captured: bool
 async def _profile(directory: Path, count: int, concurrency: int) -> dict[str, Any]:
     provider = OfflineOrders()
     async with offline_client(directory / f"workers-{concurrency}.db", provider) as client:
-        key = await _enroll(client)
-        cases = [await _prepare(client, f"bench-{i}", key) for i in range(count + 1)]
+        key, offer = await _setup(client)
+        cases = [await _prepare(client, f"bench-{i}", key, offer) for i in range(count + 1)]
 
         async def refuse(index: int) -> None:
             result = await cases[index][0].submit(client)
@@ -195,7 +198,9 @@ async def _profile(directory: Path, count: int, concurrency: int) -> dict[str, A
             _check(result == "allowed", "Valid request refused")
 
         async def capture(index: int) -> None:
-            result = await simulate_payment(client, f"order_bench-{index}", _PRICE, "captured")
+            result = await simulate_payment(
+                client, f"order_bench-{index}", offer.unit_amount_paise, "captured"
+            )
             _check(result == "applied", "Missing payment update")
 
         metrics = {}
@@ -214,7 +219,9 @@ async def _profile(directory: Path, count: int, concurrency: int) -> dict[str, A
         expected = Counter(
             ["checkout.execute/over_limit", "checkout.execute/ok", "webhook.apply/captured"]
         )
-        events = await _audit(client, {case.mandate_id: expected for _, case in cases})
+        events = await _audit(
+            client, {case.mandate_id: expected for _, case in cases}, offer.unit_amount_paise
+        )
         return {
             "concurrency": concurrency,
             "metrics": metrics,
@@ -256,9 +263,9 @@ async def _stress(directory: Path, size: int) -> dict[str, Any]:
     report: dict[str, Any] = {"burst_size": size}
     expected = {}
     async with offline_client(directory / "stress.db", provider) as client:
-        key = await _enroll(client)
+        key, offer = await _setup(client)
         for mid in ("normal", "lost_reply"):
-            _, case = await _prepare(client, mid, key)
+            _, case = await _prepare(client, mid, key, offer)
             order_id = f"order_{mid}"
             lost = mid == "lost_reply"
             before = len(provider.calls)
@@ -274,7 +281,7 @@ async def _stress(directory: Path, size: int) -> dict[str, Any]:
             actions["checkout.execute/executor_failure" if lost else "checkout.execute/ok"] += 1
 
             async def capture() -> str:
-                return await simulate_payment(client, order_id, _PRICE, "captured")
+                return await simulate_payment(client, order_id, offer.unit_amount_paise, "captured")
 
             async def recover() -> str:
                 response = await client.post(f"/v1/mandates/{mid}/reconcile")
@@ -314,7 +321,7 @@ async def _stress(directory: Path, size: int) -> dict[str, Any]:
                 "payment_status": "captured",
             }
             expected[mid] = actions
-        events = await _audit(client, expected)
+        events = await _audit(client, expected, offer.unit_amount_paise)
     return {**report, "chain_ok": True, "audit_events": events}
 
 

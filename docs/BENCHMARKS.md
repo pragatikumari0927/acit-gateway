@@ -18,7 +18,7 @@ Every worker count starts a new FastAPI lifespan with a fresh SQLite file in WAL
 | `checkout` | Signed cart for one item within the same limit | One new order per Mandate for 19,900 paise |
 | `capture` | Signed payment notification for each order | One applied update with the correct payment ID |
 
-The timer includes HTTPX, in-process ASGI routing, signature verification, database work, response validation and any simulated SDK call. Capture includes generating the notification signature. App startup, Agent enrollment, cart signing, one warm-up per workload and final state and Audit reads are outside the timer. With 100 samples per row, each database must contain 101 orders and 303 verified Audit entries, including warm-ups.
+The timer includes HTTPX, in-process ASGI routing, signature verification, database work, response validation and any simulated SDK call. Capture includes generating the notification signature. App startup, Agent enrollment, Catalog lookup, cart signing, one warm-up per workload and final state and Audit reads are outside the timer. With 100 samples per row, each database must contain 101 orders and 303 verified Audit entries, including warm-ups.
 
 - **Requests/s** divides the completed sample count by wall time for the whole workload. Overlapping request times do not add up to wall time.
 - **p50, p95 and p99** use the nearest rank of individual durations. For 100 requests, p95 is the 95th shortest duration. The JSON includes nanosecond samples, elapsed time and peak requests in flight.
@@ -26,21 +26,21 @@ The timer includes HTTPX, in-process ASGI routing, signature verification, datab
 
 ## A local baseline
 
-Each cell is the median of that metric from three consecutive runs of the command above on Linux x86-64, Python 3.12.16, SQLite 3.55.0 and temporary storage on tmpfs. These are independent runs with 100 samples per row per run. For comparisons, keep the host, storage, versions, workload sizes and background load consistent.
+Each cell is the median of that metric from three consecutive runs of the command above with JSON output on Linux x86-64, Python 3.12.16, SQLite 3.55.0 and temporary storage on tmpfs. These are independent runs with 100 samples per row per run. For comparisons, keep the host, storage, versions, workload sizes and background load consistent.
 
 | Workers | Workload | Requests/s | p50 ms | p95 ms | p99 ms |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | over_limit | 127.47 | 7.38 | 8.98 | 13.31 |
-| 1 | checkout | 70.59 | 13.28 | 19.41 | 25.06 |
-| 1 | capture | 199.68 | 4.74 | 6.29 | 7.37 |
-| 8 | over_limit | 99.34 | 40.29 | 217.04 | 572.32 |
-| 8 | checkout | 58.51 | 43.35 | 612.83 | 911.79 |
-| 8 | capture | 154.54 | 10.92 | 235.16 | 545.85 |
-| 32 | over_limit | 87.60 | 244.47 | 734.69 | 1031.47 |
-| 32 | checkout | 49.41 | 396.07 | 1278.56 | 1821.50 |
-| 32 | capture | 101.06 | 114.07 | 595.45 | 883.35 |
+| 1 | over_limit | 135.17 | 7.24 | 9.03 | 11.44 |
+| 1 | checkout | 67.41 | 13.00 | 19.46 | 28.75 |
+| 1 | capture | 195.93 | 4.64 | 5.79 | 6.16 |
+| 8 | over_limit | 97.22 | 42.08 | 228.40 | 707.63 |
+| 8 | checkout | 61.29 | 50.84 | 551.92 | 990.74 |
+| 8 | capture | 146.86 | 9.91 | 147.11 | 551.92 |
+| 32 | over_limit | 92.17 | 235.60 | 720.31 | 962.96 |
+| 32 | checkout | 52.55 | 391.75 | 1310.18 | 1705.02 |
+| 32 | capture | 112.00 | 106.98 | 593.37 | 788.65 |
 
-On this host, moving from one to 32 workers lowered checkout throughput and raised p95 from 19 ms to 1.28 s. The measurements include time waiting for other work. Profiling database lock waits and connection checkout time separately would help locate the bottleneck.
+On this host, moving from one to 32 workers lowered checkout throughput and raised p95 from 19 ms to 1.31 s. The measurements include time waiting for other work. Profiling database lock waits and connection checkout time separately would help locate the bottleneck.
 
 ## What the stress test proves
 
@@ -52,7 +52,7 @@ A barrier releases 64 tasks together for each burst. All 64 requests must overla
 
 Each scenario permits exactly one Orders POST. The two Mandates together produce 128 checkout decisions, one recovery and two payment updates. The test verifies the Audit chain and matches all 131 events to the expected Mandates and outcomes.
 
-**One recovery can still involve many reads.** The three local runs made 116–124 simulated GETs per recovery burst. Concurrent callers can each look up the receipt and fetch the order before another caller commits the mapping. The JSON records this count separately from order creation.
+**One recovery can still involve many reads.** The three local runs made 122–128 simulated GETs per recovery burst. Concurrent callers can each look up the receipt and fetch the order before another caller commits the mapping. The JSON records this count separately from order creation.
 
 ## What CI enforces
 
