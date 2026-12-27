@@ -274,6 +274,12 @@ app.include_router(checkout_routes.router, prefix="/v1")
 app.include_router(audit_routes.router, prefix="/v1")
 
 
+# FastAPI lists independent dependencies as alternatives. Both credentials are
+# required for the same request, so describe them in one OpenAPI requirement.
+for path in ("/v1/envelopes", "/v1/checkout/execute"):
+    app.openapi()["paths"][path]["post"]["security"] = [{"MerchantApiKey": [], "HTTPBearer": []}]
+
+
 # Mount MCP if enabled
 if settings.MCP_ENABLED:
     mcp_app = create_mcp_app()

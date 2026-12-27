@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from src.models.proposal import CheckoutExecuteResult, Proposal
@@ -80,8 +81,9 @@ async def run_execute(
         claims = await vault.verify_signature(token or "", mandate.agent_id)
     except VaultError:
         return await _refuse(audit, proposal, "invalid_signature")
+    expiry = claims.get("exp")
     if (
-        not isinstance(claims.get("exp"), int)
+        not isinstance(expiry, int)
         or claims.get("mandate") != mandate.authority()
         or claims.get("proposal") != proposal.model_dump(mode="json", by_alias=True)
     ):
@@ -106,7 +108,8 @@ async def run_execute(
             retried = True
             if retry_backoff_seconds > 0:
                 await asyncio.sleep(retry_backoff_seconds)
-            if not await vault.validate_mandate(mandate.mandate_id):
+            if time.time() >= expiry or not await vault.validate_mandate(mandate.mandate_id):
+                await vault.release_unsent_order(mandate.mandate_id)
                 return await _refuse(audit, proposal, "mandate_invalid", mandate.agent_id, True)
             payment = await asyncio.to_thread(executor.execute, mandate, proposal)
         if (
@@ -118,6 +121,9 @@ async def run_execute(
         ):
             raise ValueError("Invalid Razorpay order response")
         await vault.record_order(mandate.mandate_id, payment["id"])
+    except PreDispatchTimeout:
+        await vault.release_unsent_order(mandate.mandate_id)
+        return await _refuse(audit, proposal, "executor_failure", mandate.agent_id, retried)
     except Exception:
         return await _refuse(audit, proposal, "executor_failure", mandate.agent_id, retried)
 

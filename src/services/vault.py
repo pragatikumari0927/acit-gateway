@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import delete
 from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import col, select
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -99,6 +100,15 @@ class Vault:
                 or Mandate.model_validate_json(row.payload).payment_status == "captured"
             ):
                 raise VaultError("mandate_invalid")
+            await session.commit()
+
+    async def release_unsent_order(self, mandate_id: str) -> None:
+        """Release a reservation only after a confirmed pre-dispatch failure."""
+        async with AsyncSession(self.engine) as session:
+            await session.exec(delete(CheckoutRow).where(
+                col(CheckoutRow.mandate_id) == mandate_id,
+                col(CheckoutRow.order_id).is_(None),
+            ))
             await session.commit()
 
     async def record_order(self, mandate_id: str, order_id: str) -> None:

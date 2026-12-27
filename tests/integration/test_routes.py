@@ -493,3 +493,11 @@ async def test_parallel_delivery_creates_just_one_order(api) -> None:
     executor.execute.assert_called_once()
     assert len(await audit.get_chain("m-route-1")) == 6
     assert await audit.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_spend_contract_requires_both_credentials(api) -> None:
+    client, *_ = api
+    paths = (await client.get("/openapi.json")).json()["paths"]
+    for path in ("/v1/envelopes", "/v1/checkout/execute"):
+        assert paths[path]["post"]["security"] == [{"MerchantApiKey": [], "HTTPBearer": []}]
