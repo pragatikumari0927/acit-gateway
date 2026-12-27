@@ -64,9 +64,14 @@ def _contains_idpi(text: str) -> bool:
 def _walk(obj: Any) -> bool:
     """Return True if IDPI patterns detected anywhere."""
     if isinstance(obj, dict):
+        keys = set()
         for k, v in obj.items():
-            if k in _BAD_KEYS:
+            if not isinstance(k, str) or _walk(k):
                 return True
+            key = _strip_zw(k)
+            if key.casefold() in _BAD_KEYS or key in keys:
+                return True
+            keys.add(key)
             if _walk(v):
                 return True
         return False
@@ -81,7 +86,7 @@ def _walk(obj: Any) -> bool:
 
 def _sanitize(obj: Any) -> Any:
     if isinstance(obj, dict):
-        return {k: _sanitize(v) for k, v in obj.items() if k not in _BAD_KEYS}
+        return {_strip_zw(k): _sanitize(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_sanitize(x) for x in obj]
     if isinstance(obj, str):

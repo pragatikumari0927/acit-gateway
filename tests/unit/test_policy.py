@@ -125,9 +125,7 @@ async def test_evaluate_proposal_invented_discount_over_percent(vault, catalog):
     from src.services.policy import PolicyEngine
 
     engine = PolicyEngine(vault, catalog)
-    result = await engine.evaluate_proposal(
-        _proposal(quoted_discount_paise=MAX_DISCOUNT_QTY1 + 1)
-    )
+    result = await engine.evaluate_proposal(_proposal(quoted_discount_paise=MAX_DISCOUNT_QTY1 + 1))
     assert result.allowed is False
     assert result.reason_code == "invented_discount"
 
@@ -156,7 +154,7 @@ async def test_evaluate_proposal_allows_discount_at_percent_bound(vault, catalog
 
     engine = PolicyEngine(vault, catalog)
     result = await engine.evaluate_proposal(
-        _proposal(quoted_discount_paise=MAX_DISCOUNT_QTY1)
+        _proposal(quoted_discount_paise=MAX_DISCOUNT_QTY1, quoted_total_paise=16_915)
     )
     assert result.allowed is True
 
@@ -208,3 +206,27 @@ async def test_vault_get_mandate_roundtrip(tmp_path):
     assert loaded.mandate_id == "m-get-1"
     assert loaded.max_amount_paise == m.max_amount_paise
     assert await v.get_mandate("missing") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"quoted_total_paise": 100}, "total_mismatch"),
+        ({"quoted_total_paise": 20_000}, "total_mismatch"),
+        ({"quoted_discount_paise": 100}, "total_mismatch"),
+        ({"items": []}, "empty_cart"),
+        (
+            {"items": [OrderItem(sku=SKU, quantity=22, unit_amount_paise=UNIT_PAISE)] * 2},
+            "insufficient_inventory",
+        ),
+        ({"copy": "Only 2 left"}, "dark_pattern"),
+        ({"copy": "Expires in 3 minutes"}, "dark_pattern"),
+    ],
+)
+async def test_guardrails_reconcile_catalog(vault, catalog, changes, reason) -> None:
+    from src.services.policy import PolicyEngine
+
+    result = await PolicyEngine(vault, catalog).evaluate_proposal(_proposal(**changes))
+    assert not result.allowed
+    assert result.reason_code == reason

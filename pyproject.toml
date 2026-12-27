@@ -1,7 +1,7 @@
 [project]
 name = "acit-gateway"
 version = "1.0.0"
-description = "ACIT Gateway — test-mode agentic payment bridge (Razorpay Buildathon)"
+description = "ACIT Gateway — signed checkout and payment reconciliation for Razorpay test mode"
 readme = "docs/README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -12,14 +12,13 @@ dependencies = [
     "python-dotenv>=1.1.0",
     "sqlalchemy==2.0.52",
     "aiosqlite==0.19.0",
-    "razorpay==1.4.2",
+    "razorpay==2.0.2",
     "pyjwt>=2.14.0,<3",
     "cryptography==50.0.0",
     "python-multipart>=0.0.31,<0.1",
     "email-validator>=1.1.0,<2.1",
     "httpx==0.25.1",
     "authlib==1.9.10",
-    "setuptools>=65.5.0",
     "sqlmodel>=0.0.16",
 ]
 
@@ -32,7 +31,7 @@ dev = [
     "ruff==0.1.0",
     "mypy==1.7.0",
     "hypothesis==6.92.0",
-    "bandit==1.7.5",
+    "bandit==1.9.4",
     "sqlite-utils==3.37.0",
 ]
 
@@ -70,3 +69,6 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"catalogs.json" = "src/catalogs.json"

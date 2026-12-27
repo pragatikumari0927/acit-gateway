@@ -1,166 +1,90 @@
 # ACIT Gateway
 
-**Deterministic test-mode bridge for agentic payments — cryptographic Mandates, IDPI defense, hash-chained Audit.**
+[![Tests and Docker](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml)
 
-> Test mode only. No live money. No LLM on the critical path.
+**A checkout gateway for software agents, built with FastAPI, SQLite and Razorpay test mode.** A User approves ₹199 for one item. What happens if an Agent changes the price, submits twice, or loses the order response?
 
-## What it is
+ACIT checks the signed cart against the Merchant’s Catalog and the User’s spending limit. It reserves one order per Mandate before contacting Razorpay. A signed webhook confirms payment separately.
 
-The ACIT Gateway is the inbound test-mode bridge for agentic commerce. An external AI Agent presents a Protocol envelope (AP2, TAP, P3P, or UAP). The Gateway verifies the Agent's identity and Mandate bounds, sanitizes IDPI and tool poisoning, enforces Merchant Guardrails, executes a Razorpay test-mode Money action or issues a Refusal, and records every outcome in a tamper-proof SHA-256 hash-chained Audit trail.
+The Agent runs outside the gateway and keeps its private signing key. Deterministic Python checks the request. The gateway handles no card details or live funds.
 
-Core guarantees:
-- **Bounded**: every action is constrained by a signed Mandate (max amount, SKU allow-list, TTL).
-- **Gated**: Firewall (C4), Parser (C1), Vault (C3), and Policy (C5) must all pass before any Money action.
-- **Explainable**: every allow and every Refusal produces an append-only AuditEntry with a verifiable hash chain.
+[Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
 
-Strict constraints: deterministic code only. No LLM participates in Firewall, Vault, Guardrails, Mandate verification, Money actions, or audit hashing (see ADR-0002). All work uses test-mode Razorpay keys only.
+## Run the demo
 
-Language and definitions: [CONTEXT.md](CONTEXT.md)  
-Full architecture and diagrams: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)  
-Specification: [SPEC.md](SPEC.md)  
-Decisions: [DECISIONS.md](DECISIONS.md) (expanded ADRs)  
-Historical decisions: [docs/adr/](docs/adr/)
+From the repository root, use Python 3.11–3.13 and [uv](https://docs.astral.sh/uv/).
 
-### High-Level Flow
-
-```mermaid
-flowchart TD
-    A[Agent<br/>Protocol envelope + JWT] --> C4[C4 Prompt Firewall<br/>IDPI + poison sanitize]
-    C4 --> C1[C1 Parser → Mandate]
-    C1 --> C3[C3 Mandate Vault<br/>verify signature + state]
-    C3 --> C5[C5 Policy Engine<br/>Guardrails]
-    C5 -->|allow| RP[Razorpay Test API]
-    C5 -->|Refusal| Audit
-    RP --> Audit[(Hash-chained Audit)]
-    C4 & C1 & C3 & C5 --> Audit
-
-    classDef boundary fill:#fef3c7,stroke:#92400e
-    class C4 boundary
+```sh
+uv run --locked python -m src.demo
 ```
 
-See the complete diagrams, component details, and security boundaries in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The first run downloads dependencies. The demo needs no Razorpay credentials or running server. It uses FastAPI, temporary SQLite, fresh ES256 keys and the installed Razorpay SDK. The SDK's HTTP response and the signed payment notification are simulated. The database is removed on exit.
 
-## Key Features
+| What the demo sends | Expected result |
+| --- | --- |
+| Hidden instructions in a Protocol envelope | `idpi_detected` |
+| Two ₹199 widgets against a ₹199 Mandate | `over_limit` |
+| One widget, signed by the registered Agent | One simulated order for 19,900 paise |
+| A second request with the same Mandate | `order_already_requested` |
+| A signed capture notification, delivered twice | `applied`, then `already_processed` |
 
-- Cryptographic Mandate bounds (amount, SKU allow-list, TTL) verified in the Vault
-- Deterministic IDPI and tool-poison sanitization in the Prompt Firewall (C4) — no LLM
-- Merchant Guardrails enforced by the Policy Engine before any Money action
-- Every outcome (allow or Refusal) writes a verifiable SHA-256 hash-chained Audit event
-- Razorpay test-mode adapter only (chaos injection applies exclusively here)
-- Defense-only design (Track 02). No offense-capable tooling.
+The final line should read **Audit chain verified  5 events for this Mandate**. The duplicate notification adds no event.
 
-## Buildathon Tracks Alignment
+## Failure scenarios
 
-| Track | Focus                        | Role in This Project                              |
-|-------|------------------------------|---------------------------------------------------|
-| 01    | Agentic commerce (primary)   | Full Mandate → bounded test-mode payment flow     |
-| 02    | Defense-only IDPI (secondary)| Prompt Firewall + deterministic input sanitization|
-| 05    | Infra (tertiary)             | Audit chain, Docker, packaging, hooks, .grokignore|
+| What goes wrong | How the gateway responds | Test |
+| --- | --- | --- |
+| Two requests arrive together | A unique SQLite reservation lets one through | [Parallel checkout](tests/integration/test_routes.py) |
+| The Agent token expires in the queue | The worker refuses the request and releases the unused reservation | [Expiry at dispatch](tests/unit/test_checkout.py) |
+| The provider may have received a request | The reservation stays in place for manual reconciliation | [Ambiguous timeout](tests/unit/test_checkout.py) |
+| A capture arrives before the order ID is saved | A possible pending match requests redelivery. Only the exact saved ID can update payment state | [Early delivery](tests/integration/test_webhooks.py) |
+| An Audit write fails during capture | The payment update and event claim roll back together | [Atomic rollback](tests/integration/test_webhooks.py) |
 
-See [AGENTS.md](AGENTS.md) and [phases.md](phases.md) for Prompt-8 numbering and constraints.
+The [checkout repair notes](docs/MEMORY.md#27-december-2026--checkout-repair) explain why 144 passing tests missed a first-boot failure.
 
-## Tech Stack
+## Run against Razorpay test mode
 
-- Python ≥ 3.11
-- FastAPI + Uvicorn
-- Pydantic v2 + pydantic-settings
-- SQLAlchemy (SQLite)
-- Razorpay SDK (test mode only)
-- PyJWT + cryptography (ES256 Mandate signatures)
-- pytest, ruff, mypy, coverage
-- Docker + docker compose
+1. Copy `.env.example` to `.env`. Replace every credential placeholder. Use only an `rzp_test_` key ID and its matching secret. Configure a separate webhook secret and two different random values for `API_KEY` and `AUDIT_ADMIN_API_KEY`. Keep all three secrets private. For each random value, run `python -c "import secrets; print(secrets.token_hex(32))"` locally.
+2. Start the API with `uv run --locked uvicorn src.main:app --host 127.0.0.1 --port 8000` or `docker compose up --build --wait`. Visit [health](http://127.0.0.1:8000/health) and [interactive API docs](http://127.0.0.1:8000/docs).
+3. In a second terminal, use the same checkout and configuration. The following command requests **one Razorpay test order** through the server on localhost.
 
-Full dependencies and configuration: [pyproject.toml](pyproject.toml)
-
-## Quick Start
-
-### Docker (recommended)
-
-```bash
-git clone <this-repo>
-cd acit-gateway
-
-cp .env.example .env
-# Edit .env with your rzp_test_* keys only
-
-docker compose up --build
+```sh
+uv run --locked python -m src.demo --razorpay-test
 ```
 
-The API is available at http://localhost:8000.
+Order creation leaves payment pending. To observe a real test payment, complete the order through a Razorpay test Checkout integration. Configure the test dashboard to send `payment.captured` and `payment.failed` to a reachable HTTPS endpoint forwarding to `POST /webhooks/razorpay`. Only expose the webhook path. Check the Mandate again for `payment_status` and `last_payment_id`. The CLI never submits a synthetic capture to a running server.
 
-### Local development
+Local development creates `data/acit.db`. Compose uses the named volume `acit-data` so the non-root container can write SQLite on first boot. An older host `./data` directory stays intact and separate. Back up old data before migrating any test records. Use a fresh database for this demo because older builds did not store Razorpay order IDs.
 
-```bash
-python -m venv .venv
+## Integrate an Agent
 
-# Windows (pwsh)
-. .venv\Scripts\Activate.ps1
+The trusted Merchant backend keeps `API_KEY` and adds it as `X-API-Key`. The Agent supplies its signed request and public key. Never give an untrusted Agent the Merchant or Audit key. The [working client](src/demo.py) acts out the separate roles in one process.
 
-# macOS / Linux
-source .venv/bin/activate
+| Step | API | Behavior |
+| --- | --- | --- |
+| Discover | `GET /v1/catalog?merchant_id=m_test` | Read actual offers and discount limits |
+| Register | `POST /v1/agents` | Enroll a P-256 public key once |
+| Authorize | `POST /v1/mandates/store` | Store approved bounds against a registered Agent |
+| Preview | `POST /v1/checkout/propose` | Check the Proposal without creating an order |
+| Execute | `POST /v1/envelopes` or `POST /v1/checkout/execute` | Require the Merchant key and Agent bearer token |
+| Withdraw | `POST /v1/mandates/revoke` or `POST /v1/agents/{agent_id}/denylist` | Block subsequent spending |
+| Verify | `GET /v1/audit?mandate_id=…` | Verify the global chain and return the selected entries |
+| Export | `GET /v1/audit/export` | Require the separate Audit admin key |
 
-pip install -e ".[dev]"
-cp .env.example .env
-# Edit .env with test keys
+The [API contract](docs/SPEC.md) describes the signed fields. The AP2, TAP, P3P and UAP names select project-specific envelope mappings. This prototype makes no claim of full protocol conformance.
 
-uvicorn src.main:app --reload
+## Verify changes
+
+```sh
+uv sync --locked --extra dev
+uv run --locked --extra dev pytest -q --cov=src --cov-fail-under=80
+uv run --locked --extra dev ruff check src tests scripts/vocab_check.py
+uv run --locked --extra dev mypy src
+uv run --locked --extra dev bandit -q -r src
+uv run --locked python scripts/vocab_check.py
+uv build
 ```
 
-### Tests
+The chaos tests interrupt the Razorpay adapter before dispatch. A confirmed pre-dispatch failure permits one retry. A lost network response could mean that the provider created the order. The gateway keeps the reservation in that case. Reconcile the receipt in the Razorpay test dashboard before authorizing another attempt.
 
-```bash
-pytest tests/unit tests/integration tests/chaos -q
-```
-
-Current status and phase checklist: [AGENTS.md](AGENTS.md) and [phases.md](phases.md).
-
-## Security Note (Critical)
-
-- **.grokignore** deliberately excludes:
-  - `.env`, `.env.*`, `*.pem`, `*.key`, secrets/
-  - `.grok/hooks/`, `.grok/sessions/`, `.grok/traces/`
-  - `data/*.db`, `*.sqlite`, logs, build artifacts
-  This prevents credentials and agent session data from entering context or indexes.
-- **Hooks** (`.grok/hooks/`):
-  - `validate-command.sh` + `security.json` block dangerous shell operations (destructive commands, network egress, etc.).
-  - Additional hooks support memory hygiene.
-- Never commit live Razorpay keys.
-- The gateway itself contains **no LLM** on the Firewall, Vault, Guardrails, Mandate verification, Money action, or Audit paths (ADR-0002). All external input is untrusted.
-
-Additional rules: [RULES.md](RULES.md) and [docs/adr/0002-no-llm-on-money-path.md](docs/adr/0002-no-llm-on-money-path.md).
-
-## Project Structure (Brief)
-
-```
-.
-├── src/
-│   ├── main.py
-│   ├── config.py
-│   ├── models/          # Pydantic Mandate and related
-│   ├── services/        # parser, vault, firewall, policy, audit, chaos
-│   └── api/             # FastAPI routes and dependencies
-├── tests/
-├── docs/
-│   ├── ARCHITECTURE.md  # Detailed diagrams and component reference
-│   ├── design.md
-│   └── adr/
-├── .env.example
-├── docker-compose.yml
-├── Dockerfile
-├── pyproject.toml
-├── AGENTS.md            # Rules, constraints, phases
-├── CONTEXT.md           # Ubiquitous language (read first)
-├── phases.md
-└── README.md
-```
-
-`src/` and `tests/` are currently skeleton stubs. Implementation order is defined in [phases.md](phases.md) (begin with C1 Parser + C3 Vault).
-
-## License
-
-Student Buildathon project — Razorpay AI Buildathon 2026.  
-Not an official Razorpay product.
-
-Test-mode keys only. Internal freeze: 4 September 2026.
-
-> Agent setup (Cursor / Grok / Qwen): see [docs/AGENT-SETUP.md](docs/AGENT-SETUP.md). Diagnosis: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). Judgment when rules are silent: [docs/SOUL.md](docs/SOUL.md).
+The [architecture](docs/ARCHITECTURE.md) explains the gates, SQLite transactions and audit limits. See [security guidance](SECURITY.md) for private reporting. ACIT began as a project for the Razorpay AI Buildathon and continues as an independent student project.

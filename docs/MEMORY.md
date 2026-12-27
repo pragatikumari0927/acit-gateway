@@ -26,7 +26,7 @@
 - `AgentIdentity.issuer` / `status` are API-only (not persisted). `Proposal.merchant_id` is required for Catalog lookup and is not a DB column.
 - Retry/chaos graceful-degradation path still open (PHASES Day 7 retry unchecked).
 
-### Memory refresh (live repo)
+### September snapshot
 
 Ground truth at commit `5e7719b` (`main`). Working tree dirty (execute pipeline + docs/skills uncommitted). `pytest -q` → **98 passed**.
 
@@ -40,7 +40,7 @@ Ground truth at commit `5e7719b` (`main`). Working tree dirty (execute pipeline 
 - `SECURITY.md` at repo root. Docs canonical under `docs/` (CONTEXT, SPEC, DECISIONS, ARCHITECTURE, adr/).
 - `providers.json`: mempalace + ai-memory + tavily enabled. `ai-memory` / `engram` CLIs not assumed present.
 
-### Current status
+### September status (historical)
 - Tests: **138 passed**. H2 durable idempotency is on `main` (`d3229a5`). H1 webhook apply: HMAC over raw bytes → claim → Mandate `payment_status` + Audit `webhook.apply` (`src/services/webhook_apply.py`). No new DB column. H3 MCP `list_catalog_items` now resolves through injected `CatalogService`; `merchant_id` required, unknown merchant is JSON-RPC `-32602`. H8 `run_execute` retries a transient executor fault (TimeoutError / ConnectionError / 5xx-shaped) exactly once with an injectable backoff; 4xx and unclassified faults refuse on the first attempt. Retried attempts carry `retried: true` in Audit metadata so a lost-response orphan order is reconcilable.
 - Compose path: `tests/` is not in the image and `/app/data` is shadowed by the bind mount, so `_default_catalog_file()` gained a repo-root `catalogs.json` seed (last candidate, `COPY`d in the Dockerfile) and lifespan loads it so a missing Catalog fails at boot. Required secrets use `${VAR:?...}` so `up` fails with a named variable instead of a crash loop.
 - Open: Phase 5 (README/video/form).
@@ -57,3 +57,13 @@ Ground truth at commit `5e7719b` (`main`). Working tree dirty (execute pipeline 
 - FastAPI `Annotated[X, Depends()]` migration — B008 ignored in `[tool.ruff.lint]` until then.
 - Dirty local `uv.lock` (SQLModel restage) — do not mix into CI PR.
 - Dependabot volume — Phase 2.
+
+## 27 December 2026 · Checkout repair
+
+A clean install exposed two problems missed by 144 passing tests. Starting with no data directory stopped SQLite from opening its file. The pinned Razorpay SDK also failed to import because it required `pkg_resources`. The earlier HTTP tests skipped lifespan and replaced the entire executor. SQLite initialization now creates its parent, and the demo checks the installed SDK at the HTTP transport boundary.
+
+The API now requires the Merchant credential. Spending also requires a registered ES256 Agent and a signed Mandate and Proposal. A durable reservation limits each Mandate to one order. Only confirmed pre-dispatch failures may be retried. The order ID links later signed payment events to the correct Mandate. Webhook claims, state changes and Audit append share one transaction.
+
+Use [the run guide](../README.md) for current commands. The offline demo does not need an account. A real Razorpay test order, browser payment and external webhook delivery require test credentials and an accessible webhook endpoint.
+
+Review reproduced three more cases. A worker could receive an expired request after waiting, an early payment event could be consumed before the order ID was saved, and some Agent IDs could not be used in the denylist URL. Regression tests cover initial and retry dispatch, early redelivery, deduplication and path-safe enrollment.

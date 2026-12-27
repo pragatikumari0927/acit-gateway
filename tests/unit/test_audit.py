@@ -22,7 +22,9 @@ async def test_audit_hash_chain_genesis(tmp_path):
     from sqlmodel.ext.asyncio.session import AsyncSession
 
     async with AsyncSession(audit.engine) as session:
-        row = (await session.exec(select(__import__("src.db.models", fromlist=["AuditRow"]).AuditRow))).first()
+        row = (
+            await session.exec(select(__import__("src.db.models", fromlist=["AuditRow"]).AuditRow))
+        ).first()
     assert row.previous_hash == GENESIS_HASH
 
 
@@ -81,3 +83,29 @@ async def test_audit_get_chain_filters_by_mandate(tmp_path):
     chain = await audit.get_chain("m-a")
     assert [row.action for row in chain] == ["a", "c"]
     assert all(row.mandate_id == "m-a" for row in chain)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_audit_appends_keep_one_chain(tmp_path) -> None:
+    import asyncio
+    from src.services.audit import AuditLogger
+
+    db = tmp_path / "concurrent.db"
+    writers = [AuditLogger(db), AuditLogger(db)]
+    for writer in writers:
+        await writer.get_full_chain()
+    await asyncio.gather(
+        *(
+            writers[i % 2].log_entry(
+                {
+                    "action": "checkout.execute",
+                    "outcome": "ok",
+                    "entry_id": f"e{20 - i}",
+                    "timestamp": "2026-09-01T03:00:00Z",
+                }
+            )
+            for i in range(20)
+        )
+    )
+    assert len(await writers[0].get_full_chain()) == 20
+    assert await writers[1].verify_chain()

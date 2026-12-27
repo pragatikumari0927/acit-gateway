@@ -13,13 +13,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import Integer, literal_column
 from sqlmodel import select
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.core import make_engine
 from src.db.models import AuditRow
 
 GENESIS_HASH = "0" * 64
+# The chain follows the insertion sequence, even for tied timestamps or a clock rollback.
+_APPEND_ORDER = literal_column("rowid", Integer)
 
 
 def _canonical_fields(entry: dict[str, Any]) -> str:
@@ -48,10 +52,9 @@ def _compute_entry_hash(entry: dict[str, Any]) -> str:
 class AuditLogger:
     """Append-only SHA-256 hash-chained audit log backed by SQLite."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.engine = make_engine(self.db_path)
+        self.engine = engine or make_engine(self.db_path)
         self._schema_initialized = False
 
     async def _ensure_schema_once(self) -> None:
@@ -60,67 +63,61 @@ class AuditLogger:
         from sqlmodel import SQLModel
 
         async with self.engine.begin() as conn:
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
             await conn.run_sync(SQLModel.metadata.create_all)
         self._schema_initialized = True
 
     async def _last_entry_hash(self, session: AsyncSession) -> str:
-        stmt = select(AuditRow).order_by(AuditRow.timestamp.desc(), AuditRow.entry_id.desc())
+        stmt = select(AuditRow).order_by(_APPEND_ORDER.desc()).limit(1)
         row = (await session.exec(stmt)).first()
         if row is None:
             return GENESIS_HASH
         return row.entry_hash
 
-    async def log_entry(self, entry: dict[str, Any]) -> str:
-        """Append an audit entry. Returns the entry_id.
-
-        Required keys: action, outcome. Optional: agent_id, mandate_id,
-        request_hash, response_hash, metadata_json, timestamp, entry_id.
-        """
+    async def log_entry(
+        self,
+        entry: dict[str, Any],
+        *,
+        session: AsyncSession | None = None,
+    ) -> str:
+        """Append in the caller's existing SQLite transaction, or reserve the writer."""
+        if session is not None:
+            return await self._append(session, entry)
         await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
-            entry_id = entry.get("entry_id") or str(uuid.uuid4())
-            timestamp = entry.get("timestamp") or datetime.now(UTC).isoformat()
-            previous_hash = await self._last_entry_hash(session)
-            record = {
-                "entry_id": entry_id,
-                "timestamp": timestamp,
-                "agent_id": entry.get("agent_id"),
-                "mandate_id": entry.get("mandate_id"),
-                "action": entry["action"],
-                "outcome": entry["outcome"],
-                "request_hash": entry.get("request_hash"),
-                "response_hash": entry.get("response_hash"),
-                "metadata_json": entry.get("metadata_json"),
-                "previous_hash": previous_hash,
-            }
-            record["entry_hash"] = _compute_entry_hash(record)
-            session.add(AuditRow(**record))
-            await session.commit()
+        async with AsyncSession(self.engine) as writer, writer.begin():
+            conn = await writer.connection()
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            return await self._append(writer, entry)
+
+    async def _append(self, session: AsyncSession, entry: dict[str, Any]) -> str:
+        entry_id = entry.get("entry_id") or str(uuid.uuid4())
+        timestamp = entry.get("timestamp") or datetime.now(UTC).isoformat()
+        previous_hash = await self._last_entry_hash(session)
+        record = {
+            "entry_id": entry_id,
+            "timestamp": timestamp,
+            "agent_id": entry.get("agent_id"),
+            "mandate_id": entry.get("mandate_id"),
+            "action": entry["action"],
+            "outcome": entry["outcome"],
+            "request_hash": entry.get("request_hash"),
+            "response_hash": entry.get("response_hash"),
+            "metadata_json": entry.get("metadata_json"),
+            "previous_hash": previous_hash,
+        }
+        record["entry_hash"] = _compute_entry_hash(record)
+        session.add(AuditRow(**record))
         return entry_id
 
-    async def verify_chain(self) -> bool:
-        """Recompute every entry_hash; assert each matches stored and chains to previous."""
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
-            stmt = select(AuditRow).order_by(AuditRow.timestamp.asc(), AuditRow.entry_id.asc())
-            rows = (await session.exec(stmt)).all()
+    async def verify_chain(self, rows: list[AuditRow] | None = None) -> bool:
+        """Verify exactly the snapshot returned to an exporter, or fetch one."""
+        if rows is None:
+            rows = await self.get_full_chain()
         expected_prev = GENESIS_HASH
         for row in rows:
-            record = {
-                "entry_id": row.entry_id,
-                "timestamp": row.timestamp,
-                "agent_id": row.agent_id,
-                "mandate_id": row.mandate_id,
-                "action": row.action,
-                "outcome": row.outcome,
-                "request_hash": row.request_hash,
-                "response_hash": row.response_hash,
-                "metadata_json": row.metadata_json,
-                "previous_hash": row.previous_hash,
-            }
             if row.previous_hash != expected_prev:
                 return False
-            if _compute_entry_hash(record) != row.entry_hash:
+            if _compute_entry_hash(row.model_dump()) != row.entry_hash:
                 return False
             expected_prev = row.entry_hash
         return True
@@ -129,7 +126,7 @@ class AuditLogger:
         """Return the complete Audit chain, oldest first."""
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            stmt = select(AuditRow).order_by(AuditRow.timestamp.asc(), AuditRow.entry_id.asc())
+            stmt = select(AuditRow).order_by(_APPEND_ORDER)
             return list((await session.exec(stmt)).all())
 
     async def get_chain(self, mandate_id: str) -> list[AuditRow]:
@@ -139,9 +136,5 @@ class AuditLogger:
         """
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            stmt = (
-                select(AuditRow)
-                .where(AuditRow.mandate_id == mandate_id)
-                .order_by(AuditRow.timestamp.asc(), AuditRow.entry_id.asc())
-            )
+            stmt = select(AuditRow).where(AuditRow.mandate_id == mandate_id).order_by(_APPEND_ORDER)
             return list((await session.exec(stmt)).all())

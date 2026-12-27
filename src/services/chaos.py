@@ -10,6 +10,10 @@ import random
 _RAZORPAY_CALLS = frozenset({"razorpay_create_order", "razorpay_capture_payment"})
 
 
+class PreDispatchTimeout(TimeoutError):
+    """Injected before the SDK call. Safe to retry because nothing was sent."""
+
+
 class ChaosInjector:
     """Inject timeouts / Razorpay-like errors into Money-action seams."""
 
@@ -21,7 +25,7 @@ class ChaosInjector:
     ) -> None:
         self.enabled = enabled
         self.failure_rate = failure_rate
-        self._rng = rng if rng is not None else random.Random()
+        self._rng = rng if rng is not None else random.SystemRandom()
 
     def should_fail(self) -> bool:
         """Return True when a fault should be injected for the next call."""
@@ -38,4 +42,4 @@ class ChaosInjector:
             return
         if not self.should_fail():
             return
-        raise TimeoutError(f"chaos injected for {api_call}")
+        raise PreDispatchTimeout(f"chaos injected for {api_call}")

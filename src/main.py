@@ -7,10 +7,15 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
-from src.api.dependencies import get_audit, get_catalog, get_idempotency, get_vault
+from src.api.dependencies import (
+    get_audit,
+    get_catalog,
+    get_idempotency,
+    get_vault,
+    require_merchant,
+)
 from src.api.routes import audit as audit_routes
 from src.api.routes import catalog as catalog_routes
 from src.api.routes import checkout as checkout_routes
@@ -26,26 +31,21 @@ from src.services.webhook_apply import apply_verified_event, event_idempotency_k
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
-    # Startup
-    print("Starting ACIT Gateway on port 8000")
-    print(f"Database: {settings.DATABASE_URL}")
-    print(f"Chaos enabled: {settings.CHAOS_ENABLED}")
-    print(f"MCP enabled: {settings.MCP_ENABLED}")
-    # Initialize SQLModel tables (idempotent)
     from sqlmodel import SQLModel
-
     from src.api.dependencies import get_engine
 
     engine = get_engine()
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
-    # Load the Catalog now: a missing file must stop the container at boot, not
-    # pass the healthcheck and then 500 on the first catalog request.
-    get_catalog()
-    yield
-    # Shutdown
-    await engine.dispose()
-    print("Shutting down ACIT Gateway")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        get_catalog()
+        yield
+    finally:
+        get_vault.cache_clear()
+        get_audit.cache_clear()
+        get_idempotency.cache_clear()
+        await engine.dispose()
+        get_engine.cache_clear()
 
 
 # --- Razorpay Webhook Verification (native HMAC-SHA256) ---
@@ -56,7 +56,7 @@ def verify_razorpay_webhook_signature(body: str | bytes, signature: str, secret:
     key = secret.encode("utf-8")
     msg = body if isinstance(body, bytes) else body.encode("utf-8")
     generated_signature = hmac.new(key=key, msg=msg, digestmod=hashlib.sha256).hexdigest()
-    return hmac.compare_digest(generated_signature, signature)
+    return hmac.compare_digest(generated_signature.encode(), signature.encode())
 
 
 # --- MCP Models ---
@@ -101,7 +101,7 @@ def create_mcp_app() -> FastAPI:
     """Create MCP sub-application."""
     mcp_app = FastAPI(title="ACIT MCP Server", version="1.0.0")
 
-    @mcp_app.post("/")
+    @mcp_app.post("/", dependencies=[Depends(require_merchant)])
     async def mcp_endpoint(
         request: MCPRequest,
         catalog: CatalogService = Depends(get_catalog),
@@ -197,15 +197,6 @@ app = FastAPI(
     openapi_url="/openapi.json",
 )
 
-# CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -276,30 +267,32 @@ async def razorpay_webhook(
             media_type="application/json",
         )
 
-    event_id = event_idempotency_key(payload)
-    if not await store.mark(event_id):
-        return Response(
-            content='{"status": "already_processed"}',
-            media_type="application/json",
-        )
-
-    try:
-        result = await apply_verified_event(
-            vault=vault,
-            audit=audit,
-            payload=payload,
-            event_id=event_id,
-        )
-    except Exception:
-        await store.unmark(event_id)
-        raise
-    return Response(content=json.dumps(result), media_type="application/json")
+    provider_id = request.headers.get("X-Razorpay-Event-Id")
+    event_id = f"razorpay:{provider_id}" if provider_id else event_idempotency_key(payload)
+    result = await apply_verified_event(
+        store=store,
+        vault=vault,
+        audit=audit,
+        payload=payload,
+        event_id=event_id,
+    )
+    return Response(
+        content=json.dumps(result),
+        media_type="application/json",
+        status_code=503 if result["status"] == "retry" else 200,
+    )
 
 
 app.include_router(catalog_routes.router, prefix="/v1")
 app.include_router(mandate_routes.router, prefix="/v1")
 app.include_router(checkout_routes.router, prefix="/v1")
 app.include_router(audit_routes.router, prefix="/v1")
+
+
+# FastAPI lists independent dependencies as alternatives. Both credentials are
+# required for the same request, so describe them in one OpenAPI requirement.
+for path in ("/v1/envelopes", "/v1/checkout/execute"):
+    app.openapi()["paths"][path]["post"]["security"] = [{"MerchantApiKey": [], "HTTPBearer": []}]
 
 
 # Mount MCP if enabled
@@ -314,7 +307,7 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "src.main:app",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=8000,
         reload=True,
         log_level=settings.LOG_LEVEL.lower(),

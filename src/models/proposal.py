@@ -21,9 +21,9 @@ class Proposal(BaseModel):
     mandate_id: str
     merchant_id: str
     items: list[OrderItem]
-    quoted_total_paise: int = Field(ge=0)
-    quoted_discount_paise: int = Field(default=0)
-    copy: CopyText = Field(default_factory=list)
+    quoted_total_paise: int = Field(ge=0, strict=True)
+    quoted_discount_paise: int = Field(default=0, strict=True)
+    display_copy: CopyText = Field(default_factory=list[str], alias="copy")
 
 
 class PolicyResult(BaseModel):

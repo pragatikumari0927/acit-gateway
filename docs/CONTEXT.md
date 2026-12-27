@@ -1,6 +1,6 @@
 # ACIT Gateway
 
-The inbound bridge that turns a bounded Agent Mandate into a Razorpay test-mode payment, or a Refusal. This glossary is the ubiquitous language for issues, tests, and code.
+The Gateway turns a bounded Agent request into a Razorpay test order or a Refusal. A signed payment event separately confirms the outcome. This glossary is the ubiquitous language for issues, tests, and code.
 
 ## Language
 
@@ -72,7 +72,7 @@ The agent-readable list of offers the Merchant actually sells.
 _Avoid_: inventory, menu, product feed (unless we mean a source that feeds the Catalog)
 
 **Money action**:
-Creating or capturing a Razorpay test-mode payment. Always bounded, gated, and explainable.
+An operation sent to Razorpay under a Mandate. The checkout API creates a test order. A later signed webhook records the payment status.
 _Avoid_: charge, checkout, transaction (too vague — say Money action or name the Razorpay object)
 
 ### Outcomes
@@ -82,5 +82,5 @@ An append-only record of a Gateway decision or Money action, hash-chained with S
 _Avoid_: log line, trace, webhook payload
 
 **Refusal**:
-A completed Gateway outcome that does not execute a Money action, with a coded reason. A success mode, not an error.
+A checkout outcome with `allowed=false` and a coded reason. A failed gate prevents dispatch. After an ambiguous provider error, `executor_failure` can still mean that an order exists. Reconcile the receipt before trying again.
 _Avoid_: error, exception, failure (when the Mandate was correctly rejected)

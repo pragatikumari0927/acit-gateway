@@ -8,3 +8,5 @@ Workflow: plan -> test -> implement -> review -> verify -> remember.
 - Standards: `.cursor/rules/500-*.mdc` (Cursor) and `.agents/rules/ecc/` (any agent, on demand).
 - Never commit secrets; all config via env vars.
 <!-- ECC:END -->
+
+For this checkout, start with [project instructions](docs/AGENTS.md), the [glossary](docs/CONTEXT.md) and [principles](docs/SOUL.md). See [troubleshooting](docs/TROUBLESHOOTING.md) for diagnosis. The canonical editor folders above are local to maintainers. A fresh clone includes the [tracked skill mirrors](docs/AGENT-SETUP.md).

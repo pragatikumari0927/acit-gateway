@@ -27,7 +27,7 @@ def test_sign_verify_roundtrip():
     token = sign_jwt(payload, priv, kid="agent-xyz")
     claims = verify_jwt(token, pub)
     assert claims["sub"] == "agent-xyz"
-    assert claims.get("kid") == "agent-xyz" or True  # header kid may be separate
+    assert jwt.get_unverified_header(token)["kid"] == "agent-xyz"
 
 
 def test_verify_bad_signature_fails():
@@ -47,7 +47,9 @@ async def test_vault_injects_db_path_and_registers(tmp_path):
 
     db = tmp_path / "v.db"
     v = Vault(db)
-    await v.register_agent("agent-1", "-----BEGIN PUBLIC KEY-----\nMII...\n-----END PUBLIC KEY-----")
+    await v.register_agent(
+        "agent-1", "-----BEGIN PUBLIC KEY-----\nMII...\n-----END PUBLIC KEY-----"
+    )
     # no exception == registered
 
 

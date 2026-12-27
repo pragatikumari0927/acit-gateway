@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from src.api.dependencies import (
@@ -14,6 +15,7 @@ from src.api.dependencies import (
     get_firewall,
     get_policy,
     get_vault,
+    require_merchant,
 )
 from src.models.proposal import CheckoutExecuteResult, PolicyResult, Proposal
 from src.services.audit import AuditLogger
@@ -23,7 +25,7 @@ from src.services.firewall import PromptFirewall
 from src.services.policy import PolicyEngine
 from src.services.vault import Vault
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_merchant)])
 
 
 class CheckoutExecuteRequest(BaseModel):
@@ -51,9 +53,12 @@ async def propose(
     return result
 
 
+@router.post("/envelopes", response_model=CheckoutExecuteResult)
 @router.post("/checkout/execute", response_model=CheckoutExecuteResult)
 async def execute_checkout(
     body: CheckoutExecuteRequest,
+    response: Response,
+    bearer: HTTPAuthorizationCredentials | None = Security(HTTPBearer(auto_error=False)),
     firewall: PromptFirewall = Depends(get_firewall),
     vault: Vault = Depends(get_vault),
     policy: PolicyEngine = Depends(get_policy),
@@ -61,8 +66,9 @@ async def execute_checkout(
     audit: AuditLogger = Depends(get_audit),
 ) -> CheckoutExecuteResult:
     """HTTP adapter for run_execute. Fail closed: Refusal never calls Razorpay."""
-    return await run_execute(
+    result = await run_execute(
         body.proposal,
+        token=bearer.credentials if bearer else None,
         protocol=body.protocol,
         envelope=body.envelope,
         firewall=firewall,
@@ -71,3 +77,7 @@ async def execute_checkout(
         executor=executor,
         audit=audit,
     )
+    if result.reason_code == "invalid_signature":
+        response.status_code = 401
+        response.headers["WWW-Authenticate"] = "Bearer"
+    return result

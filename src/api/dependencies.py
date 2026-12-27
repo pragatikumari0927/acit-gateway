@@ -24,13 +24,13 @@ from src.services.policy import PolicyEngine
 from src.services.vault import Vault
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_merchant_key = APIKeyHeader(name="X-API-Key", scheme_name="MerchantApiKey", auto_error=False)
 AUDIT_ADMIN_SCOPE = "audit:admin"
 _audit_admin_api_key = APIKeyHeader(
     name="X-API-Key",
     scheme_name="AuditAdminApiKey",
     description=(
-        "Dedicated merchant/operator API key carrying the server-assigned "
-        "`audit:admin` scope."
+        "Dedicated merchant/operator API key carrying the server-assigned " "`audit:admin` scope."
     ),
     auto_error=False,
 )
@@ -40,21 +40,17 @@ def _db_path_from_url(url: str) -> str:
     """Convert a sqlite URL to a filesystem path suitable for aiosqlite."""
     prefix = "sqlite+aiosqlite:///"
     if url.startswith(prefix):
-        return url[len(prefix):]
+        return url[len(prefix) :]
     prefix2 = "sqlite:///"
     if url.startswith(prefix2):
-        return url[len(prefix2):]
+        return url[len(prefix2) :]
     return url
 
 
 def _default_catalog_file() -> str:
-    """Resolve catalogs.json without introducing a new env var.
-
-    The repo-root seed is last so local runs keep using the fixture, but it is
-    the only candidate that survives into the container image: `tests/` is not
-    copied and `/app/data` is shadowed by the compose bind mount.
-    """
+    """Use the bundled wheel seed or the checkout/container Catalog."""
     candidates = (
+        _REPO_ROOT / "src" / "catalogs.json",
         _REPO_ROOT / "tests" / "fixtures" / "catalogs.json",
         _REPO_ROOT / "data" / "catalogs.json",
         _REPO_ROOT / "catalogs.json",
@@ -80,44 +76,53 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 @lru_cache
 def get_vault() -> Vault:
     """Mandate Vault keyed off DATABASE_URL. One instance per process."""
-    return Vault(_db_path_from_url(settings.DATABASE_URL))
+    return Vault(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
 
 
 @lru_cache
 def get_audit() -> AuditLogger:
     """Hash-chained Audit logger on the same SQLite file as Vault."""
-    return AuditLogger(_db_path_from_url(settings.DATABASE_URL))
+    return AuditLogger(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
 
 
 @lru_cache
 def get_idempotency() -> IdempotencyStore:
     """Webhook event-id store on the same SQLite file as Vault/Audit."""
-    return IdempotencyStore(_db_path_from_url(settings.DATABASE_URL))
+    return IdempotencyStore(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
+
+
+def require_merchant(api_key: str | None = Security(_merchant_key)) -> None:
+    """Authenticate the trusted merchant service, independently of the Agent JWT."""
+    if not api_key or not hmac.compare_digest(api_key.encode(), settings.API_KEY.encode()):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+
+def require_audit_reader(
+    mandate_id: str | None = None,
+    api_key: str | None = Security(_merchant_key),
+) -> None:
+    """Unfiltered reads need the same privileges as full export."""
+    if mandate_id is None:
+        require_audit_admin(api_key)
+    else:
+        require_merchant(api_key)
 
 
 def require_audit_admin(
     api_key: str | None = Security(_audit_admin_api_key),
 ) -> None:
     """Authorize full Audit export for an operator with the audit-admin scope."""
-    if api_key is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-    is_audit_admin = hmac.compare_digest(api_key, settings.AUDIT_ADMIN_API_KEY)
-    is_operator = hmac.compare_digest(api_key, settings.API_KEY)
-    if not is_audit_admin and not is_operator:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-    if not is_audit_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required scope: {AUDIT_ADMIN_SCOPE}",
-        )
+    if api_key and hmac.compare_digest(api_key.encode(), settings.AUDIT_ADMIN_API_KEY.encode()):
+        return
+    require_merchant(api_key)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Missing required scope: {AUDIT_ADMIN_SCOPE}",
+    )
 
 
 @lru_cache
@@ -151,7 +156,7 @@ def get_razorpay_client() -> object:
     key_id = settings.RAZORPAY_KEY_ID
     if not str(key_id).startswith("rzp_test_"):
         raise RuntimeError("Razorpay TEST MODE only")
-    import razorpay
+    import razorpay  # type: ignore[import-untyped]
 
     return razorpay.Client(auth=(key_id, settings.RAZORPAY_KEY_SECRET))
 

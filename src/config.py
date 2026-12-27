@@ -1,8 +1,9 @@
 """ACIT Gateway configuration using Pydantic Settings."""
 
 from functools import lru_cache
+from typing import Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,15 +15,16 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
+        hide_input_in_errors=True,
+        str_min_length=1,
     )
 
     # Razorpay test-mode credentials
-    RAZORPAY_KEY_ID: str = Field(..., description="Razorpay test key ID (rzp_test_*)")
+    RAZORPAY_KEY_ID: str = Field(
+        ..., pattern=r"^rzp_test_.+", description="Razorpay test key ID (rzp_test_*)"
+    )
     RAZORPAY_KEY_SECRET: str = Field(..., description="Razorpay test key secret")
     RAZORPAY_WEBHOOK_SECRET: str = Field(..., description="Razorpay webhook secret")
-
-    # JWT secret for agent identity (Vault)
-    JWT_SECRET: str = Field(..., min_length=32, description="JWT signing secret (>=32 chars)")
 
     # API key for service-to-service auth
     API_KEY: str = Field(..., description="Service-to-service API key")
@@ -49,11 +51,18 @@ class Settings(BaseSettings):
     # Logging
     LOG_LEVEL: str = Field(default="INFO", description="Log level")
 
+    @model_validator(mode="after")
+    def distinct_credentials(self) -> Self:
+        """Keep full Audit export separate from ordinary Merchant access."""
+        if self.API_KEY == self.AUDIT_ADMIN_API_KEY:
+            raise ValueError("API_KEY and AUDIT_ADMIN_API_KEY must differ")
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:
     """Get cached settings instance."""
-    return Settings()
+    return Settings()  # type: ignore[call-arg]  # populated from the environment
 
 
 # Module-level instance for convenience

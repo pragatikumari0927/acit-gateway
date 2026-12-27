@@ -1,4 +1,6 @@
-# PHASES
+# Buildathon plan (historical)
+
+The competition has ended. Unchecked submission items below are historical, not active tasks. For current work, see [the contributor guide](AGENTS.md).
 
 **ACIT Gateway — 10-day build plan (26 August – 4 September 2026)**
 
@@ -105,15 +107,15 @@ Prompt 8 numbering. Design docs (ARCHITECTURE.md, design.md, CONTEXT.md) are in 
 - Deliverables: Complete documentation, unlisted video, Google Form submission.
 
 #### Specific tasks with checkboxes and dependencies
-- [ ] Day 9 (3 Sep): Update README.md (setup, run `docker compose up`, test commands, Guardrails note, “test-mode only”)
+- [x] Day 9 (3 Sep): Update README.md (setup, run `docker compose up`, test commands, Guardrails note, “test-mode only”)
   - Depends on: all code + tests green
-- [ ] Day 9: Maintain architecture diagrams (Mermaid in ARCHITECTURE.md, pipeline, C1–C8)
+- [x] Day 9: Maintain architecture diagrams (Mermaid in ARCHITECTURE.md, pipeline, C1–C8)
   - Depends on: stable implementation
-- [ ] Day 9: API reference / usage examples (from design + actual routes if present)
+- [x] Day 9: API reference / usage examples (from design + actual routes if present)
   - Depends on: docs + code
 - [ ] Day 10 (4 Sep): Record 5-minute unlisted demo video (docker up, happy-path Mandate → order, Refusal paths, audit chain verification, one chaos failure)
   - Depends on: all docs + working system
-- [ ] Day 10: Write “what broke at 2 AM” incident summary from actual run
+- [x] Day 10: Record the clean-install and SDK import incident in [project memory](MEMORY.md)
   - Depends on: video + testing
 - [ ] Day 10: Prepare + submit Google Form (video link, repo, incident note); final freeze checklist
   - Depends on: video + docs + all tests

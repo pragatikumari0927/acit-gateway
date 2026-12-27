@@ -8,9 +8,9 @@ Failures raise ProtocolParseError with .reason_code (string).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from pydantic import ValidationError
 
-from src.models.mandate import Mandate, OrderItem, Protocol
+from src.models.mandate import Mandate, Protocol
 
 
 class ProtocolParseError(Exception):
@@ -68,50 +68,34 @@ def parse_uap(envelope: dict) -> Mandate:
 
 
 def _normalize_to_mandate(envelope: dict, protocol: Protocol) -> Mandate:
-    """Best-effort extraction from common shapes. Tests drive required keys."""
-    # Accept both flat and nested common keys seen in test envelopes.
-    mid = envelope.get("mandate_id") or envelope.get("id") or envelope.get("mandate", {}).get("id")
-    aid = envelope.get("agent_id") or envelope.get("agent", {}).get("id")
-    max_amt = envelope.get("max_amount_paise") or envelope.get("maxAmount") or 0
-    cur = envelope.get("currency", "INR")
-    skus = envelope.get("sku_allowlist") or envelope.get("skus") or []
-    exp = envelope.get("expires_at") or envelope.get("expiresAt")
-    itms = envelope.get("items") or []
+    """Map the supported wire aliases, then validate all bounds together."""
+    data = envelope.copy()
+    for parent, field in (("mandate", "mandate_id"), ("agent", "agent_id")):
+        if parent in data:
+            nested = data[parent]
+            if not isinstance(nested, dict) or field in data:
+                raise ProtocolParseError("invalid_envelope")
+            data[field] = nested.get("id")
+    for alias, field in (
+        ("id", "mandate_id"),
+        ("maxAmount", "max_amount_paise"),
+        ("skus", "sku_allowlist"),
+        ("expiresAt", "expires_at"),
+    ):
+        if alias in data:
+            if field in data:
+                raise ProtocolParseError("invalid_envelope")
+            data[field] = data.pop(alias)
 
-    if not mid or not aid:
+    if not data.get("mandate_id") or not data.get("agent_id"):
         raise ProtocolParseError("missing_required_field")
-
-    if exp is None:
+    if data.get("expires_at") is None:
         raise ProtocolParseError("missing_expires_at")
-
-    # Coerce expires if str (accept Z or offset)
-    if isinstance(exp, str):
-        s = exp.rstrip("Z")
-        if exp.endswith("Z"):
-            s += "+00:00"
-        exp = datetime.fromisoformat(s)
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=UTC)
-
-    # Build items
-    items = []
-    for raw in itms:
-        items.append(
-            OrderItem(
-                sku=raw.get("sku", ""),
-                quantity=raw.get("quantity", 1),
-                unit_amount_paise=raw.get("unit_amount_paise", 0),
-                name=raw.get("name"),
-            )
-        )
-
-    return Mandate(
-        mandate_id=str(mid),
-        agent_id=str(aid),
-        protocol=protocol,
-        max_amount_paise=int(max_amt),
-        currency=str(cur),
-        sku_allowlist=list(skus) if skus else [],
-        expires_at=exp or datetime.now(UTC),
-        items=items,
-    )
+    if data.get("protocol", protocol) != protocol:
+        raise ProtocolParseError("invalid_envelope")
+    if data.get("payment_status") is not None or data.get("last_payment_id") is not None:
+        raise ProtocolParseError("invalid_envelope")
+    try:
+        return Mandate.model_validate({**data, "protocol": protocol})
+    except ValidationError as exc:
+        raise ProtocolParseError("invalid_envelope") from exc

@@ -1,37 +1,36 @@
-# Agent Setup (Cursor / Grok Build / Qwen Code)
+# Optional development tools
 
-This project ships the [ECC](https://github.com/affaan-m/ECC) (v2.2.1) multi-agent harness so Cursor, Grok Build, and Qwen Code share one canonical skill set and one rule pack, kept in sync by a single script.
+A fresh clone can run the demo and tests with Python and uv. The Gateway has no dependency on an editor, coding agent, memory service or model.
 
-## Layout
+## Files available in a clone
 
-| Path | Purpose | Consumed by |
-| --- | --- | --- |
-| `.agents/skills/` | Canonical ECC skills (one folder per skill, `SKILL.md` inside) | Cursor (auto), source of truth |
-| `.qwen/skills/` | Mirror of `.agents/skills/` | Qwen Code (`/skills`) |
-| `.grok/skills/` | Mirror of `.agents/skills/` | Grok Build |
-| `.agents/rules/ecc/` | Canonical ECC rule packs (`common/`, `python/`) | Any agent, on demand |
-| `.cursor/rules/500-ecc-python.mdc` | Python + FastAPI standards (glob `**/*.py`) | Cursor (auto) |
-| `.cursor/rules/510-ecc-security.mdc` | Security rules (agent-requested) | Cursor |
-| `.cursor/rules/520-ecc-workflow.mdc` | Git / workflow / review (agent-requested) | Cursor |
-| `AGENTS.md` | ECC instructions block (managed between `<!-- ECC:BEGIN -->` / `<!-- ECC:END -->`) | Cursor, any agent |
-| `QWEN.md` | Same managed block | Qwen Code |
-| `.grok/config.toml` | Grok Build permission denies (no MCP/plugins) | Grok Build |
-| `scripts/sync-skills.sh` | Mirror `.agents/skills/` → `.qwen/skills/` + `.grok/skills/` (idempotent) | Maintainer |
+| Location | Purpose |
+| --- | --- |
+| [AGENTS.md](../AGENTS.md) and [QWEN.md](../QWEN.md) | Managed instructions followed by local project guidance |
+| [Qwen skills](../.qwen/skills/) and [Grok skills](../.grok/skills/) | Shared ECC files plus tool-specific material. Each mirror lists its managed subset in `.ecc-managed` |
+| [Skill lock](../skills-lock.json) | Source metadata for separately installed skills. It does not enumerate the contents of the two mirrors |
+| [Grok configuration](../.grok/config.toml) and [hooks](../.grok/hooks/) | Local permissions and optional command hooks. Review before enabling them |
+| [Pre-commit configuration](../.pre-commit-config.yaml) | Optional local hooks. The pinned tool versions differ from [CI](../.github/workflows/test.yml). Use the locked project environment to reproduce CI |
 
-## Update path
+The six managed skills are `tdd-workflow`, `verification-loop`, `security-review`, `search-first`, `python-patterns` and `backend-patterns`. Qwen includes additional writing and simplification guidance. A difference outside the managed set can be intentional.
 
-1. Add/modify a skill under `.agents/skills/<name>/SKILL.md`.
-2. Run `bash scripts/sync-skills.sh` — mirrors into `.qwen/skills/` and `.grok/skills/`, prunes stale ECC-managed skills, preserves any foreign (non-ECC) skills.
-3. Reload the agent window so the new skill is picked up.
+## Maintaining the mirrors
 
-To refresh the whole ECC bundle: shallow-clone ECC again, `cp -rn` into `.agents/skills/`, then run the sync script. The script is idempotent.
+The canonical maintainer copy in `.agents/skills/`, ECC rules in `.agents/rules/ecc/` and Cursor settings in `.cursor/` are [ignored by Git](../.gitignore). The managed blocks in the root instructions assume these local files exist.
 
-## Lean build (optional)
+To compare the tracked copies from the repository root, use a shell with `diff`.
 
-If 336 skills is too noisy, keep only the core 6: `tdd-workflow`, `verification-loop`, `security-review`, `search-first`, `python-patterns`, `backend-patterns`. Delete the other folders from `.agents/skills/`, then run `scripts/sync-skills.sh` to prune the mirrors. Ask before doing this — it is destructive.
+```sh
+diff -u .grok/skills/.ecc-managed .qwen/skills/.ecc-managed
+while read -r name; do
+  diff -ru ".grok/skills/$name" ".qwen/skills/$name" || exit 1
+done < .grok/skills/.ecc-managed
+```
 
-## Notes
+Only maintainers with a complete local source should run `bash scripts/sync-skills.sh`. The [script](../scripts/sync-skills.sh) stops when the source is missing. A partial source can prune previously managed folders. Review local changes before and after synchronization.
 
-- ECC skills are prompt/context techniques only — no API keys, no runtime deps, no code mutation.
-- No LLM on the money path (see `.cursor/rules/200-money-path-security.mdc`). ECC skills are tools for the agent, not for payment code.
-- `.grok/` and `.qwen/` are listed in `.cursorignore` so they do not pollute Cursor's index; the sync script writes to them via shell, which is not restricted by `.cursorignore`.
+## Tool boundaries
+
+The Grok command hook reads JSON with `jq` and uses substring matching. Its `nc` check also matches `uv sync`. A denial from that hook is a local tooling issue. The session and post-tool hooks call the optional `mempalace` executable and may index the working directory. Review their scope and data handling before enabling them.
+
+The ignore files for each editor affect discovery. Keep private credentials outside tracked files and out of transcripts. Never send the local memory store or a database as a diagnostic attachment.

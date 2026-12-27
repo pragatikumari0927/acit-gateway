@@ -2,7 +2,6 @@
 """Integration tests for Razorpay webhook handler."""
 
 import json
-import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -45,21 +44,10 @@ def _sign_payload(body: str, secret: str) -> str:
     """Generate HMAC-SHA256 signature for testing."""
     import hashlib
     import hmac
+
     return hmac.new(
-        key=secret.encode("utf-8"),
-        msg=body.encode("utf-8"),
-        digestmod=hashlib.sha256
+        key=secret.encode("utf-8"), msg=body.encode("utf-8"), digestmod=hashlib.sha256
     ).hexdigest()
-
-
-# Set environment variables before importing app
-os.environ["RAZORPAY_WEBHOOK_SECRET"] = "test_webhook_secret"
-os.environ["RAZORPAY_KEY_ID"] = "rzp_test_key"
-os.environ["RAZORPAY_KEY_SECRET"] = "rzp_test_secret"
-os.environ["MCP_ENABLED"] = "false"
-os.environ["JWT_SECRET"] = "this_is_a_32_character_secret_xx"
-os.environ["API_KEY"] = "your_api_key_for_service_to_service_auth"
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 
 def _future():
@@ -77,6 +65,12 @@ def _mandate(*, mandate_id: str = "order_test456") -> Mandate:
         sku_allowlist=["SKU-001"],
         expires_at=_future(),
     )
+
+
+async def _store_order(vault: Vault, mandate: Mandate) -> None:
+    await vault.store_mandate(mandate)
+    await vault.reserve_order(mandate, 1000)
+    await vault.record_order(mandate.mandate_id, mandate.mandate_id)
 
 
 @pytest.fixture(autouse=True)
@@ -128,20 +122,20 @@ def test_webhook_valid_signature():
 def test_webhook_invalid_signature():
     """Test webhook with invalid signature returns 401."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     payload = _make_webhook_payload()
     body = json.dumps(payload)
     # Wrong signature
     signature = "invalid_signature"
-    
+
     response = client.post(
         "/webhooks/razorpay",
         content=body,
         headers={"X-Razorpay-Signature": signature},
     )
-    
+
     assert response.status_code == 401
     assert "Invalid webhook signature" in response.json()["detail"]
 
@@ -149,18 +143,18 @@ def test_webhook_invalid_signature():
 def test_webhook_missing_signature():
     """Test webhook without signature header returns 400."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     payload = _make_webhook_payload()
     body = json.dumps(payload)
-    
+
     response = client.post(
         "/webhooks/razorpay",
         content=body,
         # No X-Razorpay-Signature header
     )
-    
+
     assert response.status_code == 400
     assert "Missing X-Razorpay-Signature header" in response.json()["detail"]
 
@@ -168,13 +162,13 @@ def test_webhook_missing_signature():
 def test_webhook_idempotency():
     """Test webhook idempotency - duplicate payload returns already_processed."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     payload = _make_webhook_payload(payment_id="pay_idempotent123", order_id="order_idempotent123")
     body = json.dumps(payload)
     signature = _sign_payload(body, "test_webhook_secret")
-    
+
     # First request
     response1 = client.post(
         "/webhooks/razorpay",
@@ -197,14 +191,16 @@ def test_webhook_idempotency():
 def test_webhook_different_events_different_idempotency():
     """Test different events with same payment get different idempotency keys."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     # Event 1: payment.captured
-    payload1 = _make_webhook_payload(event="payment.captured", payment_id="pay_same", order_id="order_same")
+    payload1 = _make_webhook_payload(
+        event="payment.captured", payment_id="pay_same", order_id="order_same"
+    )
     body1 = json.dumps(payload1)
     sig1 = _sign_payload(body1, "test_webhook_secret")
-    
+
     response1 = client.post(
         "/webhooks/razorpay",
         content=body1,
@@ -214,7 +210,9 @@ def test_webhook_different_events_different_idempotency():
     assert response1.json()["status"] == "not_applied"
 
     # Event 2: payment.failed (different event type, same payment)
-    payload2 = _make_webhook_payload(event="payment.failed", payment_id="pay_same", order_id="order_same")
+    payload2 = _make_webhook_payload(
+        event="payment.failed", payment_id="pay_same", order_id="order_same"
+    )
     body2 = json.dumps(payload2)
     sig2 = _sign_payload(body2, "test_webhook_secret")
 
@@ -236,7 +234,7 @@ def test_webhook_captured_updates_mandate_and_writes_audit(isolated_webhook_serv
     vault = isolated_webhook_services["vault"]
     audit = isolated_webhook_services["audit"]
     mandate = _mandate(mandate_id="order_test456")
-    asyncio.run(vault.store_mandate(mandate))
+    asyncio.run(_store_order(vault, mandate))
 
     client = TestClient(app)
     response = _post_signed(
@@ -274,7 +272,7 @@ def test_webhook_captured_redelivery_is_single_apply(isolated_webhook_services):
 
     vault = isolated_webhook_services["vault"]
     audit = isolated_webhook_services["audit"]
-    asyncio.run(vault.store_mandate(_mandate(mandate_id="order_test456")))
+    asyncio.run(_store_order(vault, _mandate(mandate_id="order_test456")))
 
     client = TestClient(app)
     payload = _make_webhook_payload(
@@ -307,7 +305,7 @@ def test_webhook_tampered_signature_leaves_state_untouched(isolated_webhook_serv
     vault = isolated_webhook_services["vault"]
     audit = isolated_webhook_services["audit"]
     store = isolated_webhook_services["store"]
-    asyncio.run(vault.store_mandate(_mandate(mandate_id="order_test456")))
+    asyncio.run(_store_order(vault, _mandate(mandate_id="order_test456")))
 
     client = TestClient(app)
     payload = _make_webhook_payload(
@@ -325,7 +323,7 @@ def test_webhook_tampered_signature_leaves_state_untouched(isolated_webhook_serv
     assert stored.payment_status is None
     assert stored.last_payment_id is None
     assert asyncio.run(audit.get_chain("order_test456")) == []
-    assert asyncio.run(store.seen("payment.captured:order_test456")) is False
+    assert asyncio.run(store.seen("payment.captured:pay_test123")) is False
 
 
 def test_webhook_unknown_event_type_is_not_applied(isolated_webhook_services):
@@ -336,7 +334,7 @@ def test_webhook_unknown_event_type_is_not_applied(isolated_webhook_services):
 
     vault = isolated_webhook_services["vault"]
     audit = isolated_webhook_services["audit"]
-    asyncio.run(vault.store_mandate(_mandate(mandate_id="order_test456")))
+    asyncio.run(_store_order(vault, _mandate(mandate_id="order_test456")))
 
     client = TestClient(app)
     response = _post_signed(
@@ -412,17 +410,17 @@ def test_webhook_malformed_json_after_valid_signature(isolated_webhook_services)
     body = response.json()
     assert body["status"] == "error"
     assert body["reason"] == "malformed_json"
-    assert asyncio.run(store.seen("payment.captured:order_test456")) is False
+    assert asyncio.run(store.seen("payment.captured:pay_test123")) is False
 
 
-def test_webhook_resolves_mandate_from_notes(isolated_webhook_services):
-    """notes.mandate_id wins over Razorpay order_id for Mandate lookup."""
+def test_webhook_ignores_notes_for_unrelated_order(isolated_webhook_services):
+    """A payment for a different order cannot update this Mandate via notes."""
     import asyncio
 
     from src.main import app
 
     vault = isolated_webhook_services["vault"]
-    asyncio.run(vault.store_mandate(_mandate(mandate_id="man_notes_1")))
+    asyncio.run(_store_order(vault, _mandate(mandate_id="man_notes_1")))
 
     client = TestClient(app)
     response = _post_signed(
@@ -436,11 +434,11 @@ def test_webhook_resolves_mandate_from_notes(isolated_webhook_services):
     )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "applied"
+    assert response.json()["status"] == "not_applied"
     stored = asyncio.run(vault.get_mandate("man_notes_1"))
     assert stored is not None
-    assert stored.payment_status == "failed"
-    assert stored.last_payment_id == "pay_notes_1"
+    assert stored.payment_status is None
+    assert stored.last_payment_id is None
 
 
 def test_late_payment_failed_does_not_overwrite_captured(isolated_webhook_services):
@@ -450,7 +448,7 @@ def test_late_payment_failed_does_not_overwrite_captured(isolated_webhook_servic
     from src.main import app
 
     vault = isolated_webhook_services["vault"]
-    asyncio.run(vault.store_mandate(_mandate(mandate_id="order_captured_first")))
+    asyncio.run(_store_order(vault, _mandate(mandate_id="order_captured_first")))
 
     client = TestClient(app)
     captured = _post_signed(
@@ -491,10 +489,12 @@ def test_failed_apply_releases_claim_so_retry_can_apply(isolated_webhook_service
 
     vault = isolated_webhook_services["vault"]
     store = isolated_webhook_services["store"]
-    asyncio.run(vault.store_mandate(_mandate(mandate_id="order_retry_apply")))
+    asyncio.run(_store_order(vault, _mandate(mandate_id="order_retry_apply")))
 
     calls = {"n": 0}
-    real = __import__("src.services.webhook_apply", fromlist=["apply_verified_event"]).apply_verified_event
+    real = __import__(
+        "src.services.webhook_apply", fromlist=["apply_verified_event"]
+    ).apply_verified_event
 
     async def boom(*args, **kwargs):
         calls["n"] += 1
@@ -509,7 +509,7 @@ def test_failed_apply_releases_claim_so_retry_can_apply(isolated_webhook_service
         payment_id="pay_retry_1",
         order_id="order_retry_apply",
     )
-    event_id = "payment.captured:order_retry_apply"
+    event_id = "payment.captured:pay_retry_1"
 
     failing_client = FastAPITestClient(app, raise_server_exceptions=False)
     first = _post_signed(failing_client, payload)
@@ -526,6 +526,92 @@ def test_failed_apply_releases_claim_so_retry_can_apply(isolated_webhook_service
     assert asyncio.run(store.seen(event_id)) is True
 
 
+def test_capture_before_order_id_is_saved_can_be_retried(isolated_webhook_services):
+    import asyncio
+    from src.main import app
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+    vault = isolated_webhook_services["vault"]
+    mandate = _mandate(mandate_id="man_early")
+    asyncio.run(vault.store_mandate(mandate))
+    asyncio.run(vault.reserve_order(mandate, 1000))
+    payload = _make_webhook_payload(order_id="order_early", payment_id="pay_early")
+    client = TestClient(app)
+    early = _post_signed(client, payload)
+    assert early.status_code == 503
+    assert early.json()["reason"] == "order_pending"
+    assert not asyncio.run(isolated_webhook_services["store"].seen("payment.captured:pay_early"))
+    assert asyncio.run(vault.get_mandate("man_early")).payment_status is None
+
+    asyncio.run(vault.record_order("man_early", "order_early"))
+    assert _post_signed(client, payload).json()["status"] == "applied"
+    assert _post_signed(client, payload).json()["status"] == "already_processed"
+    assert asyncio.run(vault.get_mandate("man_early")).payment_status == "captured"
+    assert len(asyncio.run(isolated_webhook_services["audit"].get_chain("man_early"))) == 1
+
+
+def test_provider_order_mapping_and_event_ids(isolated_webhook_services) -> None:
+    """Razorpay payment IDs differ from order IDs and Mandate IDs."""
+    import asyncio
+    from src.main import app
+
+    vault = isolated_webhook_services["vault"]
+    audit = isolated_webhook_services["audit"]
+    mandate = _mandate(mandate_id="man-bound")
+
+    async def prepare() -> None:
+        await vault.store_mandate(mandate)
+        await vault.reserve_order(mandate, 1000)
+        await vault.record_order(mandate.mandate_id, "order_bound")
+
+    asyncio.run(prepare())
+    client = TestClient(app)
+
+    def send(event: str, payment: str, event_id: str, amount: int = 1000) -> dict:
+        body = _make_webhook_payload(event=event, payment_id=payment, order_id="order_bound")
+        body["payload"]["payment"]["entity"].update(amount=amount, notes=[])
+        raw = json.dumps(body)
+        return client.post(
+            "/webhooks/razorpay",
+            content=raw,
+            headers={
+                "X-Razorpay-Signature": _sign_payload(raw, "test_webhook_secret"),
+                "X-Razorpay-Event-Id": event_id,
+            },
+        ).json()
+
+    assert send("payment.captured", "pay_bad", "evt_bad", 900)["reason"] == "order_mismatch"
+    assert send("payment.failed", "pay_1", "evt_1")["status"] == "applied"
+    assert send("payment.failed", "pay_1", "evt_1")["status"] == "already_processed"
+    assert send("payment.failed", "pay_2", "evt_2")["status"] == "applied"
+    assert send("payment.captured", "pay_3", "evt_3")["status"] == "applied"
+    assert asyncio.run(vault.get_mandate("man-bound")).last_payment_id == "pay_3"
+    rows = asyncio.run(audit.get_chain("man-bound"))
+    assert [row.outcome for row in rows] == ["failed", "failed", "captured"]
+    assert json.loads(rows[-1].metadata_json)["order_id"] == "order_bound"
+    assert asyncio.run(audit.verify_chain())
+
+
+def test_payment_and_event_roll_back_if_audit_cannot_append(
+    isolated_webhook_services,
+    monkeypatch,
+) -> None:
+    import asyncio
+    from src.main import app
+
+    vault = isolated_webhook_services["vault"]
+    audit = isolated_webhook_services["audit"]
+    store = isolated_webhook_services["store"]
+    asyncio.run(_store_order(vault, _mandate()))
+
+    async def unavailable(*args, **kwargs):
+        raise OSError("storage unavailable")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    payload = _make_webhook_payload()
+    with monkeypatch.context() as fault:
+        fault.setattr(audit, "log_entry", unavailable)
+        assert _post_signed(client, payload).status_code == 500
+    assert not asyncio.run(store.seen("payment.captured:pay_test123"))
+    assert asyncio.run(vault.get_mandate("order_test456")).payment_status is None
+    assert _post_signed(client, payload).json()["status"] == "applied"
+    assert [row.outcome for row in asyncio.run(audit.get_full_chain())] == ["captured"]
