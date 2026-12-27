@@ -5,11 +5,14 @@ Public: generate_es256_keypair, sign_jwt, verify_jwt.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+
+from src.models import Mandate, Proposal
 
 
 def generate_es256_keypair() -> tuple[str, str]:
@@ -42,6 +45,23 @@ def sign_jwt(payload: dict[str, Any], private_pem: str, kid: str) -> str:
 def verify_jwt(token: str, public_pem: str) -> dict[str, Any]:
     """Verify ES256 JWT and return claims. Raises on failure."""
     public_key = serialization.load_pem_public_key(public_pem.encode("utf-8"))
-    # audience/issuer not required in Phase 1
-    claims = jwt.decode(token, public_key, algorithms=["ES256"])  # type: ignore[arg-type]
+    decoded = jwt.decode_complete(token, public_key, algorithms=["ES256"])  # type: ignore[arg-type]
+    claims: dict[str, Any] = decoded["payload"]
+    if not claims.get("sub") or decoded["header"].get("kid") != claims["sub"]:
+        raise jwt.InvalidTokenError("Agent key and subject must match")
     return claims
+
+
+def sign_checkout(mandate: Mandate, proposal: Proposal, private_pem: str) -> str:
+    """Agent-side convenience for a short-lived, request-bound checkout JWT."""
+    expires = min(mandate.expires_at, datetime.now(UTC) + timedelta(minutes=5))
+    return sign_jwt(
+        {
+            "sub": mandate.agent_id,
+            "exp": int(expires.timestamp()),
+            "mandate": mandate.authority(),
+            "proposal": proposal.model_dump(mode="json", by_alias=True),
+        },
+        private_pem,
+        kid=mandate.agent_id,
+    )

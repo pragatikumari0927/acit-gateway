@@ -23,7 +23,7 @@ class Proposal(BaseModel):
     items: list[OrderItem]
     quoted_total_paise: int = Field(ge=0, strict=True)
     quoted_discount_paise: int = Field(default=0, strict=True)
-    display_copy: CopyText = Field(default_factory=list, alias="copy")
+    display_copy: CopyText = Field(default_factory=list[str], alias="copy")
 
 
 class PolicyResult(BaseModel):

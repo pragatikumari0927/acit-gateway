@@ -16,7 +16,7 @@ from src.services.executor import PaymentExecutor
 from src.services.firewall import PromptFirewall
 from src.services.policy import PolicyEngine
 from src.services.protocol_parser import ProtocolParseError, parse_envelope
-from src.services.vault import Vault
+from src.services.vault import Vault, VaultError
 
 RETRY_BACKOFF_SECONDS = 0.05
 
@@ -63,23 +63,13 @@ async def _execute_once_with_retry(
             raise _RetriedExecutorError(str(retry_exc)) from retry_exc
 
 
-def _refuse(mandate_id: str, reason_code: str) -> CheckoutExecuteResult:
-    return CheckoutExecuteResult(
-        mandate_id=mandate_id,
-        allowed=False,
-        reason_code=reason_code,
-        violations=[reason_code],
-        payment=None,
-    )
-
-
-async def _audit_refusal(
+async def _refuse(
     audit: AuditLogger,
     proposal: Proposal,
     reason_code: str,
     agent_id: str | None = None,
     retried: bool = False,
-) -> None:
+) -> CheckoutExecuteResult:
     metadata: dict[str, Any] = {"reason_code": reason_code}
     if retried:
         metadata["retried"] = True
@@ -92,11 +82,16 @@ async def _audit_refusal(
             "metadata_json": json.dumps(metadata),
         }
     )
+    return CheckoutExecuteResult(
+        mandate_id=proposal.mandate_id, allowed=False, reason_code=reason_code,
+        violations=[reason_code], payment=None,
+    )
 
 
 async def run_execute(
     proposal: Proposal,
     *,
+    token: str | None,
     protocol: str | None,
     envelope: dict[str, Any] | None,
     firewall: PromptFirewall,
@@ -107,57 +102,49 @@ async def run_execute(
     retry_backoff_seconds: float = RETRY_BACKOFF_SECONDS,
 ) -> CheckoutExecuteResult:
     """Gate a Money action. Fail closed: any Refusal writes Audit and skips Razorpay."""
-    parsed_mandate_id = proposal.mandate_id
+    if envelope is None:
+        return await _refuse(audit, proposal, "missing_envelope")
+    ok, cleaned, reason = firewall.sanitize(envelope)
+    if not ok or cleaned is None:
+        return await _refuse(audit, proposal, reason or "idpi_detected")
+    if not protocol:
+        return await _refuse(audit, proposal, "unknown_protocol")
+    try:
+        parsed = parse_envelope(protocol, cleaned)
+    except ProtocolParseError as exc:
+        return await _refuse(audit, proposal, exc.reason_code)
 
-    if envelope is not None:
-        ok, cleaned, reason = firewall.sanitize(envelope)
-        if not ok:
-            code = reason or "idpi_detected"
-            await _audit_refusal(audit, proposal, code)
-            return _refuse(proposal.mandate_id, code)
-        if not protocol:
-            await _audit_refusal(audit, proposal, "unknown_protocol")
-            return _refuse(proposal.mandate_id, "unknown_protocol")
-        try:
-            parsed = parse_envelope(protocol, cleaned or envelope)
-        except ProtocolParseError as exc:
-            await _audit_refusal(audit, proposal, exc.reason_code)
-            return _refuse(proposal.mandate_id, exc.reason_code)
-        if parsed.mandate_id != proposal.mandate_id:
-            await _audit_refusal(audit, proposal, "mandate_invalid")
-            return _refuse(proposal.mandate_id, "mandate_invalid")
-        parsed_mandate_id = parsed.mandate_id
+    mandate = await vault.get_mandate(proposal.mandate_id)
+    if mandate is None or parsed.authority() != mandate.authority():
+        return await _refuse(audit, proposal, "mandate_invalid")
+
+    try:
+        claims = await vault.verify_signature(token or "", mandate.agent_id)
+    except VaultError:
+        return await _refuse(audit, proposal, "invalid_signature")
+    if (
+        not isinstance(claims.get("exp"), int)
+        or claims.get("mandate") != mandate.authority()
+        or claims.get("proposal") != proposal.model_dump(mode="json", by_alias=True)
+    ):
+        return await _refuse(audit, proposal, "invalid_signature")
 
     result = await policy.evaluate_proposal(proposal)
     if not result.allowed:
-        code = result.reason_code or "mandate_invalid"
-        await _audit_refusal(audit, proposal, code)
-        return CheckoutExecuteResult(
-            mandate_id=result.mandate_id,
-            allowed=False,
-            reason_code=code,
-            violations=result.violations or [code],
-            payment=None,
-        )
-
-    mandate = await vault.get_mandate(parsed_mandate_id)
-    if mandate is None:
-        await _audit_refusal(audit, proposal, "mandate_invalid")
-        return _refuse(proposal.mandate_id, "mandate_invalid")
+        return await _refuse(audit, proposal, result.reason_code or "mandate_invalid", mandate.agent_id)
 
     try:
         payment, retried = await _execute_once_with_retry(
             executor, mandate, proposal, retry_backoff_seconds
         )
     except Exception as exc:  # noqa: BLE001 — fail-closed: any executor fault is a Refusal, never a 500
-        await _audit_refusal(
+        return await _refuse(
             audit,
             proposal,
             "executor_failure",
             agent_id=mandate.agent_id,
             retried=isinstance(exc, _RetriedExecutorError),
         )
-        return _refuse(proposal.mandate_id, "executor_failure")
 
     await audit.log_entry(
         {

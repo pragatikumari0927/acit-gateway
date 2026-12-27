@@ -17,6 +17,8 @@ from src.api.routes import audit as audit_routes
 from src.db.models import AuditRow
 from src.main import app
 from src.models.mandate import Mandate, Protocol
+from src.models.proposal import Proposal
+from src.utils.crypto import generate_es256_keypair, sign_checkout, sign_jwt
 from src.services.audit import AuditLogger
 from src.services.catalog import CatalogService
 from src.services.firewall import PromptFirewall
@@ -34,7 +36,7 @@ def _mandate(**kwargs) -> Mandate:
         "protocol": Protocol.AP2,
         "max_amount_paise": 50_000,
         "sku_allowlist": [SKU, "SKU-002"],
-        "expires_at": datetime.now(UTC).replace(year=2035),
+        "expires_at": datetime(2035, 1, 1, tzinfo=UTC),
     }
     defaults.update(kwargs)
     return Mandate(**defaults)
@@ -64,7 +66,8 @@ async def api(tmp_path):
     executor = MagicMock()
     executor.execute.return_value = {"id": "order_test_route", "amount": UNIT_PAISE}
 
-    await vault.register_agent("agent-route-1", "pub")
+    private, public = generate_es256_keypair()
+    await vault.register_agent("agent-route-1", public)
     await vault.store_mandate(_mandate())
 
     app.dependency_overrides[deps.get_vault] = lambda: vault
@@ -75,6 +78,8 @@ async def api(tmp_path):
     app.dependency_overrides[deps.get_executor] = lambda: executor
     try:
         async with AsyncClient(app=app, base_url="http://test", headers={"X-API-Key": "test_api_key"}) as client:
+            token = sign_checkout(_mandate(), Proposal(**_proposal_body()), private)
+            client.headers["Authorization"] = f"Bearer {token}"
             yield client, vault, audit, executor
     finally:
         app.dependency_overrides.clear()
@@ -167,17 +172,12 @@ async def test_checkout_propose_over_limit(api):
 
 
 @pytest.mark.asyncio
-async def test_checkout_execute_happy_path_mocked(api):
-    client, _, _, executor = api
-    response = await client.post(
-        "/v1/checkout/execute",
-        json={"proposal": _proposal_body()},
-    )
-    assert response.status_code == 200
-    body = response.json()
-    assert body["allowed"] is True
-    assert body["payment"]["id"] == "order_test_route"
-    executor.execute.assert_called_once()
+async def test_checkout_execute_missing_envelope(api) -> None:
+    client, _, audit, executor = api
+    response = await client.post("/v1/checkout/execute", json={"proposal": _proposal_body()})
+    assert response.json()["reason_code"] == "missing_envelope"
+    assert (await audit.get_chain("m-route-1"))[0].outcome == "refusal"
+    executor.execute.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -231,16 +231,23 @@ async def test_checkout_execute_parse_error_is_refusal(api):
 
 @pytest.mark.asyncio
 async def test_checkout_execute_policy_refuse_skips_money(api):
-    client, _, _, executor = api
+    client, vault, _, executor = api
+    private, public = generate_es256_keypair()
+    mandate = _mandate(mandate_id="over", agent_id="agent-over")
+    await vault.register_agent(mandate.agent_id, public)
+    await vault.store_mandate(mandate)
+    proposal = _proposal_body(mandate_id="over", quoted_total_paise=99_999)
+    token = sign_checkout(mandate, Proposal(**proposal), private)
     response = await client.post(
         "/v1/checkout/execute",
-        json={"proposal": _proposal_body(quoted_total_paise=99_999)},
+        json={"proposal": proposal, "protocol": "ap2", "envelope": mandate.authority()},
+        headers={"Authorization": f"Bearer {token}"},
     )
     assert response.status_code == 200
     body = response.json()
     assert body["allowed"] is False
     assert body["reason_code"] == "over_limit"
-    assert body["mandate_id"] == "m-route-1"
+    assert body["mandate_id"] == "over"
     executor.execute.assert_not_called()
 
 
@@ -380,8 +387,6 @@ async def test_merchant_reads_require_key(api, path) -> None:
 
 @pytest.mark.asyncio
 async def test_register_and_revoke_via_http(api) -> None:
-    from src.utils.crypto import generate_es256_keypair
-
     client, *_ = api
     _, public = generate_es256_keypair()
     registration = {"agent_id": "agent-new", "public_key_pem": public}
@@ -407,3 +412,58 @@ async def test_register_and_revoke_via_http(api) -> None:
     assert (await client.post("/v1/mandates/revoke", json={"mandate_id": "new"})).status_code == 200
     response = await client.post("/v1/mandates/validate", json={"mandate_id": "new"})
     assert not response.json()["valid"]
+
+
+@pytest.mark.asyncio
+async def test_checkout_requires_signed_authority(api) -> None:
+    """A merchant key alone cannot stand in for the Agent."""
+    client, _, audit, executor = api
+    body = {"proposal": _proposal_body(), "protocol": "ap2", "envelope": _mandate().authority()}
+    for auth in ["", "Bearer invalid"]:
+        response = await client.post("/v1/checkout/execute", json=body,
+                                     headers={"Authorization": auth})
+        assert response.status_code == 401
+        assert response.json()["reason_code"] == "invalid_signature"
+    assert len(await audit.get_chain("m-route-1")) == 2
+    executor.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_envelopes_signed_flow(api) -> None:
+    """Register and spend through HTTP with independent ES256 key material."""
+    client, _, audit, executor = api
+    private, public = generate_es256_keypair()
+    mid, aid = "m-signed", "a-signed"
+    mandate = _mandate(mandate_id=mid, agent_id=aid)
+    envelope = mandate.authority()
+    proposal = _proposal_body(mandate_id=mid)
+    proposal["items"][0]["name"] = None
+    registration = {"agent_id": aid, "public_key_pem": public}
+    assert (await client.post("/v1/agents", json=registration)).status_code == 200
+    assert (await client.post("/v1/mandates/store", json=envelope)).status_code == 200
+    claims = {"sub": aid, "exp": int(mandate.expires_at.timestamp()), "mandate": envelope,
+              "proposal": proposal}
+    body = {"protocol": "ap2", "envelope": envelope, "proposal": proposal}
+    for changes, kid in [
+        ({"sub": "other"}, aid), ({}, "other"), ({"exp": 1}, aid), ({"exp": None}, aid),
+        ({"mandate": envelope | {"max_amount_paise": 55_000}}, aid),
+        ({"proposal": proposal | {"merchant_id": "m_other"}}, aid),
+    ]:
+        token = sign_jwt(claims | changes, private, kid)
+        result = await client.post("/v1/envelopes", json=body,
+                                   headers={"Authorization": f"Bearer {token}"})
+        assert result.status_code == 401
+        assert result.json()["reason_code"] == "invalid_signature"
+    executor.execute.assert_not_called()
+    token = sign_jwt(claims, private, aid)
+    headers = {"Authorization": f"Bearer {token}"}
+    for field, value in [("agent_id", "another"), ("max_amount_paise", 100),
+                         ("sku_allowlist", [SKU]), ("expires_at", "2030-01-01T00:00:00Z")]:
+        changed = body | {"envelope": envelope | {field: value}}
+        response = await client.post("/v1/envelopes", json=changed, headers=headers)
+        assert response.json()["reason_code"] == "mandate_invalid"
+    executor.execute.assert_not_called()
+    response = await client.post("/v1/envelopes", json=body, headers=headers)
+    assert response.json()["payment"]["id"] == "order_test_route"
+    executor.execute.assert_called_once()
+    assert await audit.verify_chain()

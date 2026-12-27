@@ -10,6 +10,7 @@ from collections import Counter
 
 from src.models.proposal import PolicyResult, Proposal
 from src.services.catalog import CatalogService
+from src.services.firewall import PromptFirewall
 from src.services.vault import Vault
 
 # Lowercase substrings for false urgency and confirm-shaming (C8).
@@ -56,6 +57,9 @@ class PolicyEngine:
     async def evaluate_proposal(self, proposal: Proposal) -> PolicyResult:
         """Evaluate a Proposal against Mandate bounds, Catalog, and Guardrails."""
         mandate_id = proposal.mandate_id
+        safe, _, _ = PromptFirewall().sanitize(proposal.model_dump(by_alias=True))
+        if not safe:
+            return _refuse(mandate_id, "idpi_detected")
         if not await self.vault.validate_mandate(mandate_id):
             return _refuse(mandate_id, "mandate_invalid")
 

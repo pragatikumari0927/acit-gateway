@@ -18,6 +18,7 @@ from src.services.executor import PaymentExecutor
 from src.services.firewall import PromptFirewall
 from src.services.policy import PolicyEngine
 from src.services.vault import Vault
+from src.utils.crypto import generate_es256_keypair, sign_checkout
 
 SKU = "SKU-001"
 UNIT_PAISE = 19900
@@ -53,16 +54,19 @@ async def test_chaos_fault_is_executor_failure_refusal_with_verified_chain(tmp_p
     catalog = CatalogService("tests/fixtures/catalogs.json")
     policy = PolicyEngine(vault, catalog)
     firewall = PromptFirewall()
-    await vault.register_agent("agent-co-1", "pub")
-    await vault.store_mandate(_mandate())
+    private, public = generate_es256_keypair()
+    mandate = _mandate()
+    await vault.register_agent(mandate.agent_id, public)
+    await vault.store_mandate(mandate)
 
     chaos = ChaosInjector(enabled=True, failure_rate=1.0, rng=random.Random(0))
     executor = PaymentExecutor(client=MagicMock(), chaos=chaos)
 
     result = await run_execute(
         _proposal(),
-        protocol=None,
-        envelope=None,
+        token=sign_checkout(mandate, _proposal(), private),
+        protocol="ap2",
+        envelope=mandate.authority(),
         firewall=firewall,
         vault=vault,
         policy=policy,
