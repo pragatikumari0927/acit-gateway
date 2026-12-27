@@ -30,6 +30,17 @@ jobs:
           docker compose --env-file .env.example up --build --wait --wait-timeout 120
           curl --fail --silent --show-error http://127.0.0.1:8000/health
           docker compose --env-file .env.example exec -T app python -m src.demo
+      - name: Generate a dashboard in Docker without networking or credentials
+        run: |
+          image=$(docker compose --env-file .env.example images -q app)
+          container=$(docker create --network none --cap-drop ALL --security-opt no-new-privileges \
+            "$image" python -m src.dashboard --output /tmp/acit-dashboard.html)
+          trap 'docker rm -f "$container"' EXIT
+          docker start --attach "$container"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" = 0
+          docker cp "$container:/tmp/acit-dashboard.html" "$RUNNER_TEMP/acit-dashboard.html"
+      - name: Check the dashboard offline in Chrome
+        run: uv run --no-project --python 3.13 --with playwright==1.56.0 python tests/browser/dashboard.py "$RUNNER_TEMP/acit-dashboard.html"
       - name: Stop the test container
         if: always()
         run: docker compose --env-file .env.example down --volumes

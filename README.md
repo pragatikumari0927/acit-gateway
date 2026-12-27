@@ -8,7 +8,25 @@ ACIT checks the signed cart against the Merchant’s Catalog and the User’s sp
 
 The Agent runs outside the gateway and keeps its private signing key. Deterministic Python checks the request. The gateway handles no card details or live funds.
 
-[Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
+[Transaction explorer](#explore-the-audit-trail) · [Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
+
+## Explore the audit trail
+
+A network timeout leaves the Merchant with a question. Did the provider receive the order? Follow **Order recovery** through the lost reply, the receipt lookup and the signed payment event.
+
+```sh
+uv run --locked python -m src.dashboard
+```
+
+Open `build/acit-dashboard.html` in a browser. The file works offline. No API keys, server or frontend build are required. To run it again, choose a new filename with `--output build/second.html`.
+
+[![ACIT explorer with six Mandates. The selected ₹199 order shows an uncertain response, a verified recovery and one simulated capture.](docs/images/transaction-explorer.png)](docs/images/transaction-explorer.png)
+
+- Search for `over_limit` or `order_already_requested`, then expand any event to see the evidence. **Refusal events** includes unsuccessful attempts on orders that later succeeded.
+- Select **Chain verified → Test a change** to alter a temporary copy and see the first failed check. The original stays intact.
+- **Save JSON** exports all events. **Open export** verifies a full `GET /v1/audit/export` response on this device. Keep real test exports private. The viewer accepts up to 5 MiB and 5,000 events.
+
+The [generator](src/dashboard.py) runs six signed scenarios through FastAPI and temporary SQLite. It simulates provider HTTP and payment events. Four orders produce two captures totalling ₹597, one failed payment and one pending payment. One early event waits for reconciliation. Duplicate deliveries add no Audit entries. See [how the viewer verifies data](docs/ARCHITECTURE.md#offline-transaction-explorer).
 
 ## Run the demo
 

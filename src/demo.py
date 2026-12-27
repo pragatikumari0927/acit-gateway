@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import secrets
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -102,30 +103,9 @@ async def checkout(client: httpx.AsyncClient, *, offline: bool) -> None:
     print("Refused   order_already_requested")
 
     if offline:
-        body = json.dumps(
-            {
-                "event": "payment.captured",
-                "payload": {
-                    "payment": {
-                        "entity": {
-                            "id": "pay_demo",
-                            "order_id": order_id,
-                            "amount": price,
-                            "currency": "INR",
-                        }
-                    }
-                },
-            }
-        ).encode()
-        headers = {
-            "X-Razorpay-Event-Id": "evt_demo",
-            "X-Razorpay-Signature": hmac.digest(
-                settings.RAZORPAY_WEBHOOK_SECRET.encode(), body, "sha256"
-            ).hex(),
-        }
         for expected in ("applied", "already_processed"):
-            delivered = await client.post("/webhooks/razorpay", content=body, headers=headers)
-            require(delivered.json()["status"] == expected, "Webhook check failed")
+            delivered = await simulate_payment(client, order_id, price, "captured")
+            require(delivered == expected, "Webhook check failed")
             print(f"Webhook   {expected}")
         stored = (await client.get(f"/v1/mandates/{mandate.mandate_id}")).json()
         require(stored["payment_status"] == "captured", "Missing simulated capture")
@@ -148,8 +128,40 @@ async def checkout(client: httpx.AsyncClient, *, offline: bool) -> None:
     print(f"Audit chain verified  {len(rows)} events for this Mandate")
 
 
-async def offline_demo(directory: str) -> None:
-    """Isolate keys, database, and HTTP transport from a developer's .env."""
+async def simulate_payment(
+    client: httpx.AsyncClient, order_id: str, amount: int, outcome: str
+) -> str:
+    """Deliver a repeatable signed payment event only to an in-process demo."""
+    from src.config import settings
+
+    require(settings.RAZORPAY_KEY_ID == "rzp_test_offline", "Offline demo only")
+    event_id = f"{order_id}_{outcome}"
+    entity = {
+        "id": f"pay_{event_id}",
+        "order_id": order_id,
+        "amount": amount,
+        "currency": "INR",
+    }
+    body = json.dumps(
+        {"event": f"payment.{outcome}", "payload": {"payment": {"entity": entity}}}
+    ).encode()
+    headers = {
+        "X-Razorpay-Event-Id": f"evt_{event_id}",
+        "X-Razorpay-Signature": hmac.digest(
+            settings.RAZORPAY_WEBHOOK_SECRET.encode(), body, "sha256"
+        ).hex(),
+    }
+    response = await client.post("/webhooks/razorpay", content=body, headers=headers)
+    result = response.json()
+    if response.status_code == 503 and result.get("reason") == "order_pending":
+        return "order_pending"
+    response.raise_for_status()
+    return str(result["status"])
+
+
+def configure_offline(directory: str) -> None:
+    """Isolate keys and SQLite before any imports can cache operator settings."""
+    require("src.config" not in sys.modules, "Start the demo in a fresh process")
     os.environ.update(
         RAZORPAY_KEY_ID="rzp_test_offline",
         RAZORPAY_KEY_SECRET=secrets.token_hex(24),
@@ -158,8 +170,15 @@ async def offline_demo(directory: str) -> None:
         AUDIT_ADMIN_API_KEY=secrets.token_hex(24),
         DATABASE_URL=f"sqlite:///{Path(directory) / 'demo.db'}",
         CHAOS_ENABLED="false",
+        CHAOS_FAILURE_RATE="0",
+        LOG_LEVEL="INFO",
         MCP_ENABLED="false",
     )
+
+
+async def offline_demo(directory: str) -> None:
+    """Run the local checkout with a simulated SDK transport."""
+    configure_offline(directory)
     from src.main import app
 
     print("OFFLINE DEMO    Razorpay HTTP and payment event simulated")

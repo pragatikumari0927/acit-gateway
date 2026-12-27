@@ -68,6 +68,10 @@ Use [the run guide](../README.md) for current commands. The offline demo does no
 
 Review reproduced three more cases. A worker could receive an expired request after waiting, an early payment event could be consumed before the order ID was saved, and some Agent IDs could not be used in the denylist URL. Regression tests cover initial and retry dispatch, early redelivery, deduplication and path-safe enrollment.
 
+## Offline transaction explorer
+
+The [explorer](../README.md#explore-the-audit-trail) replays six signed scenarios in an isolated process and consumes the same verified export as the API. The portable HTML rechecks the links locally and accepts local JSON files. [Browser checks](../tests/browser/dashboard.py) cover keyboard navigation, altered data, legacy records, mobile widths and export round trips. This supplies reproducible local evidence only. Provider verification remains separate.
+
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.
