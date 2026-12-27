@@ -20,7 +20,7 @@ from sqlmodel import col, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import make_engine
+from src.db.core import SchemaInitializer, make_engine, write_session
 from src.db.models import AgentRow, CheckoutAttemptRow, CheckoutRow, DenylistRow, MandateRow
 from src.models.mandate import Mandate
 from src.utils.crypto import verify_jwt
@@ -48,22 +48,12 @@ class Vault:
     def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
         self.engine = engine or make_engine(self.db_path)
-        self._schema_initialized = False
-
-    async def _ensure_schema_once(self) -> None:
-        """Create tables if they don't exist (called once)."""
-        if self._schema_initialized:
-            return
-        from sqlmodel import SQLModel
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(SQLModel.metadata.create_all)
-        self._schema_initialized = True
+        self._schema = SchemaInitializer(self.engine)
 
     async def register_agent(self, agent_id: str, public_key_pem: str) -> None:
         """Register once. A retry must never replace a different public key."""
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
+        await self._schema.ensure()
+        async with write_session(self.engine) as session:
             await session.exec(
                 insert(AgentRow)
                 .values(
@@ -76,11 +66,10 @@ class Vault:
             agent = await session.get(AgentRow, agent_id)
             if agent is None or agent.public_key_pem != public_key_pem:
                 raise VaultError("agent_key_conflict")
-            await session.commit()
 
     async def has_agent(self, agent_id: str) -> bool:
         """Check registration before accepting a Merchant's Mandate."""
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             return await session.get(AgentRow, agent_id) is not None
 
@@ -88,8 +77,8 @@ class Vault:
         """Store immutable authority. Payment state belongs to the webhook only."""
         if mandate.payment_status is not None or mandate.last_payment_id is not None:
             raise VaultError("invalid_payment_state")
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
+        await self._schema.ensure()
+        async with write_session(self.engine) as session:
             await session.exec(
                 insert(MandateRow)
                 .values(
@@ -106,12 +95,11 @@ class Vault:
                 raise VaultError("mandate_revoked")
             if Mandate.model_validate_json(row.payload).authority() != mandate.authority():
                 raise VaultError("mandate_conflict")
-            await session.commit()
 
     async def reserve_order(self, mandate: Mandate, amount_paise: int) -> Reservation:
         """Claim a single order and recheck authorization in the same transaction."""
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
+        await self._schema.ensure()
+        async with write_session(self.engine) as session:
             result = await session.exec(
                 insert(CheckoutRow)
                 .values(
@@ -133,23 +121,21 @@ class Vault:
                 raise VaultError("mandate_invalid")
             attempt_id = token_hex(16)
             session.add(CheckoutAttemptRow(mandate_id=mandate.mandate_id, attempt_id=attempt_id))
-            await session.commit()
             return Reservation(mandate.mandate_id, amount_paise, attempt_id)
 
     async def release_unsent_order(self, mandate_id: str) -> None:
         """Release a reservation only after a confirmed pre-dispatch failure."""
-        async with AsyncSession(self.engine) as session:
+        async with write_session(self.engine) as session:
             await session.exec(
                 delete(CheckoutRow).where(
                     col(CheckoutRow.mandate_id) == mandate_id,
                     col(CheckoutRow.order_id).is_(None),
                 )
             )
-            await session.commit()
 
     async def get_reservation(self, mandate_id: str) -> Reservation | None:
         """Read one snapshot before any network call. Older reservations lack a marker."""
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             stmt = (
                 select(CheckoutRow, CheckoutAttemptRow)
@@ -173,7 +159,7 @@ class Vault:
         A repeat of the same binding yields None. A different binding or a
         replaced reservation fails closed, including after a slow network read.
         """
-        async with AsyncSession(self.engine) as session, session.begin():
+        async with write_session(self.engine) as session:
             conn = await session.connection()
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
             row = await session.get(CheckoutRow, expected.mandate_id)
@@ -245,7 +231,7 @@ class Vault:
         return mandate
 
     async def verify_signature(self, token: str, agent_id: str) -> dict[str, Any]:
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             row = await session.get(AgentRow, agent_id)
         if not row:
@@ -261,7 +247,7 @@ class Vault:
 
     async def get_mandate(self, mandate_id: str) -> Mandate | None:
         """Return the stored Mandate payload, or None if missing."""
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             row = await session.get(MandateRow, mandate_id)
         if row is None:
@@ -269,7 +255,7 @@ class Vault:
         return Mandate.model_validate_json(row.payload)
 
     async def validate_mandate(self, mandate_id: str) -> bool:
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             stmt = (
                 select(
@@ -293,25 +279,23 @@ class Vault:
         return exp.tzinfo is not None and datetime.now(UTC) < exp
 
     async def revoke_mandate(self, mandate_id: str) -> None:
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as session:
+        await self._schema.ensure()
+        async with write_session(self.engine) as session:
             row = await session.get(MandateRow, mandate_id)
             if row:
                 row.revoked = 1
                 session.add(row)
-                await session.commit()
 
     async def is_denied(self, agent_id: str) -> bool:
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             row = await session.get(DenylistRow, agent_id)
         return row is not None
 
     async def add_to_denylist(self, agent_id: str) -> None:
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         now = datetime.now(UTC).isoformat()
-        async with AsyncSession(self.engine) as session:
+        async with write_session(self.engine) as session:
             await session.exec(
                 insert(DenylistRow).values(agent_id=agent_id, added_at=now).on_conflict_do_nothing()
             )
-            await session.commit()

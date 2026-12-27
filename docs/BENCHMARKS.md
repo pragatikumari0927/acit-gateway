@@ -24,23 +24,29 @@ The timer includes HTTPX, in-process ASGI routing, signature verification, datab
 - **p50, p95 and p99** use the nearest rank of individual durations. For 100 requests, p95 is the 95th shortest duration. The JSON includes nanosecond samples, elapsed time and peak requests in flight.
 - **Workers** are concurrent tasks in a single process. This closed-loop test excludes network, TLS, external provider delays and waiting in a load generator queue. It cannot establish production capacity or a service-level objective.
 
-## A local baseline
+## SQLite write contention
 
-Each cell is the median of that metric from three consecutive runs of the command above with JSON output on Linux x86-64, Python 3.12.16, SQLite 3.55.0 and temporary storage on tmpfs. These are independent runs with 100 samples per row per run. For comparisons, keep the host, storage, versions, workload sizes and background load consistent.
+The [writer queue](ARCHITECTURE.md#audit-and-storage) lets a task wait for its turn before borrowing a SQLite connection. Readers can keep using other connections in the pool. A single shared connection for all traffic would also serialize reads.
+
+The table compares [the previous revision](https://github.com/pragatikumari0927/acit-gateway/commit/51d0411ce5d9668863e8f83bec7152679e258f37) with this change. Each cell shows **before → after**. Values are medians of three runs per revision on the same Linux x86-64 host with Python 3.12.16, SQLite 3.55.0 and a temporary database on tmpfs. The command above ran with `--json`, one process at a time. The first and third pairs ran the previous revision first. The second pair reversed that order.
 
 | Workers | Workload | Requests/s | p50 ms | p95 ms | p99 ms |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | over_limit | 135.17 | 7.24 | 9.03 | 11.44 |
-| 1 | checkout | 67.41 | 13.00 | 19.46 | 28.75 |
-| 1 | capture | 195.93 | 4.64 | 5.79 | 6.16 |
-| 8 | over_limit | 97.22 | 42.08 | 228.40 | 707.63 |
-| 8 | checkout | 61.29 | 50.84 | 551.92 | 990.74 |
-| 8 | capture | 146.86 | 9.91 | 147.11 | 551.92 |
-| 32 | over_limit | 92.17 | 235.60 | 720.31 | 962.96 |
-| 32 | checkout | 52.55 | 391.75 | 1310.18 | 1705.02 |
-| 32 | capture | 112.00 | 106.98 | 593.37 | 788.65 |
+| 1 | over_limit | 132.06 → 120.86 | 7.07 → 7.57 | 10.09 → 10.57 | 12.85 → 13.30 |
+| 1 | checkout | 73.76 → 70.50 | 13.02 → 13.00 | 18.10 → 15.96 | 20.06 → 20.18 |
+| 1 | capture | 206.66 → 196.68 | 4.90 → 4.98 | 6.09 → 6.28 | 7.69 → 6.76 |
+| 8 | over_limit | 83.83 → 101.11 | 49.36 → 76.57 | 222.96 → 111.34 | 563.47 → 133.60 |
+| 8 | checkout | 54.13 → 61.11 | 53.96 → 124.04 | 560.13 → 218.88 | 1156.90 → 222.71 |
+| 8 | capture | 154.92 → 188.65 | 10.09 → 41.33 | 235.53 → 51.85 | 543.49 → 58.61 |
+| 32 | over_limit | 88.08 → 93.79 | 247.91 → 340.01 | 769.78 → 530.66 | 1067.31 → 567.18 |
+| 32 | checkout | 56.64 → 63.57 | 395.79 → 470.86 | 1261.47 → 689.68 | 1616.66 → 730.08 |
+| 32 | capture | 111.84 → 197.36 | 109.35 → 160.63 | 568.05 → 171.90 | 791.37 → 180.46 |
 
-On this host, moving from one to 32 workers lowered checkout throughput and raised p95 from 19 ms to 1.31 s. The measurements include time waiting for other work. Profiling database lock waits and connection checkout time separately would help locate the bottleneck.
+**The slowest checkouts improved, with a cost at the median.** At 32 workers, checkout throughput rose 12.2% and p95 fell 45.3%. Checkout p95 ranged from 1,049 to 1,361 ms before and 625 to 743 ms after. The queue spreads the wait across more requests. At eight workers, median checkout latency rose from 54 to 124 ms. At one worker, throughput fell 4.4%. These local runs describe the tradeoff for this workload.
+
+In a separate diagnostic run, SQLAlchemy cursor timings at 32 workers put p95 for the reservation insert at 435 ms before queuing and 2.45 ms after. The `BEGIN IMMEDIATE` used to record the order moved from 332 ms to 2.84 ms. These statement timings exclude time in the application queue. The table above includes that time. Use the end-to-end numbers when comparing checkout behavior.
+
+The [storage tests](../tests/integration/test_sqlite_writers.py) keep an open write transaction while checking that queued writers borrow no connections, reads see committed state and another database can write. They also exercise rollback, cancellation and concurrent first reads. CI checks these behaviors on every change. Repeat timing comparisons on the same host and storage, since runner load can change the results.
 
 ## What the stress test proves
 

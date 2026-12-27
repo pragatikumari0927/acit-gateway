@@ -18,7 +18,7 @@ from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import make_engine
+from src.db.core import SchemaInitializer, make_engine, write_session
 from src.db.models import AuditRow
 
 GENESIS_HASH = "0" * 64
@@ -55,17 +55,7 @@ class AuditLogger:
     def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
         self.engine = engine or make_engine(self.db_path)
-        self._schema_initialized = False
-
-    async def _ensure_schema_once(self) -> None:
-        if self._schema_initialized:
-            return
-        from sqlmodel import SQLModel
-
-        async with self.engine.begin() as conn:
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            await conn.run_sync(SQLModel.metadata.create_all)
-        self._schema_initialized = True
+        self._schema = SchemaInitializer(self.engine)
 
     async def _last_entry_hash(self, session: AsyncSession) -> str:
         stmt = select(AuditRow).order_by(_APPEND_ORDER.desc()).limit(1)
@@ -83,8 +73,8 @@ class AuditLogger:
         """Append in the caller's existing SQLite transaction, or reserve the writer."""
         if session is not None:
             return await self._append(session, entry)
-        await self._ensure_schema_once()
-        async with AsyncSession(self.engine) as writer, writer.begin():
+        await self._schema.ensure()
+        async with write_session(self.engine) as writer:
             conn = await writer.connection()
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
             return await self._append(writer, entry)
@@ -124,7 +114,7 @@ class AuditLogger:
 
     async def get_full_chain(self) -> list[AuditRow]:
         """Return the complete Audit chain, oldest first."""
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             stmt = select(AuditRow).order_by(_APPEND_ORDER)
             return list((await session.exec(stmt)).all())
@@ -134,7 +124,7 @@ class AuditLogger:
 
         Does not verify the global chain; use verify_chain() for that.
         """
-        await self._ensure_schema_once()
+        await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             stmt = select(AuditRow).where(AuditRow.mandate_id == mandate_id).order_by(_APPEND_ORDER)
             return list((await session.exec(stmt)).all())
