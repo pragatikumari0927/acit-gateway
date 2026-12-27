@@ -94,6 +94,10 @@ def test_firewall_blocks_and_logs(caplog):
 
 def test_firewall_scans_field_names_and_rejects_ambiguous_keys() -> None:
     fw = PromptFirewall()
-    for payload in [{"nested": {"SysTem": "x"}}, {"\u200bname": "x"},
-                    {"i\u00adnstructions": "x"}, {"name": "", "n\u00adame": "x"}]:
+    for payload in [
+        {"nested": {"SysTem": "x"}},
+        {"\u200bname": "x"},
+        {"i\u00adnstructions": "x"},
+        {"name": "", "n\u00adame": "x"},
+    ]:
         assert fw.sanitize(payload) == (False, None, "idpi_detected")

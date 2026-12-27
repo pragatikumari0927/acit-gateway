@@ -98,10 +98,16 @@ async def test_pre_dispatch_failure_can_be_resubmitted_after_recovery(tmp_path) 
 
     async def submit():
         return await run_execute(
-            _proposal(), token=sign_checkout(mandate, _proposal(), private),
-            protocol="ap2", envelope=mandate.authority(), firewall=PromptFirewall(),
-            vault=vault, policy=PolicyEngine(vault, CatalogService("catalogs.json")),
-            executor=executor, audit=audit, retry_backoff_seconds=0,
+            _proposal(),
+            token=sign_checkout(mandate, _proposal(), private),
+            protocol="ap2",
+            envelope=mandate.authority(),
+            firewall=PromptFirewall(),
+            vault=vault,
+            policy=PolicyEngine(vault, CatalogService("catalogs.json")),
+            executor=executor,
+            audit=audit,
+            retry_backoff_seconds=0,
         )
 
     assert (await submit()).reason_code == "executor_failure"

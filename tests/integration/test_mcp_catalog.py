@@ -47,7 +47,9 @@ def test_mcp_catalog_matches_v1_catalog_route():
 
     mcp_items = _tool_items(_call_tool(_mcp_client(), {"merchant_id": "m_test"}))
 
-    rest = TestClient(app, headers={"X-API-Key": "test_api_key"}).get("/v1/catalog", params={"merchant_id": "m_test"})
+    rest = TestClient(app, headers={"X-API-Key": "test_api_key"}).get(
+        "/v1/catalog", params={"merchant_id": "m_test"}
+    )
     assert rest.status_code == 200
 
     assert mcp_items == rest.json()["items"]

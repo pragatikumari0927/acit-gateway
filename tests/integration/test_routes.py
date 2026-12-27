@@ -64,7 +64,11 @@ async def api(tmp_path):
     firewall = PromptFirewall()
     policy = PolicyEngine(vault, catalog)
     executor = MagicMock()
-    executor.execute.return_value = {"id": "order_test_route", "amount": UNIT_PAISE, "currency": "INR"}
+    executor.execute.return_value = {
+        "id": "order_test_route",
+        "amount": UNIT_PAISE,
+        "currency": "INR",
+    }
 
     private, public = generate_es256_keypair()
     await vault.register_agent("agent-route-1", public)
@@ -77,7 +81,9 @@ async def api(tmp_path):
     app.dependency_overrides[deps.get_policy] = lambda: policy
     app.dependency_overrides[deps.get_executor] = lambda: executor
     try:
-        async with AsyncClient(app=app, base_url="http://test", headers={"X-API-Key": "test_api_key"}) as client:
+        async with AsyncClient(
+            app=app, base_url="http://test", headers={"X-API-Key": "test_api_key"}
+        ) as client:
             token = sign_checkout(_mandate(), Proposal(**_proposal_body()), private)
             client.headers["Authorization"] = f"Bearer {token}"
             yield client, vault, audit, executor
@@ -125,9 +131,7 @@ async def test_get_catalog(api):
 @pytest.mark.asyncio
 async def test_get_catalog_item(api):
     client, *_ = api
-    response = await client.get(
-        f"/v1/catalog/{SKU}", params={"merchant_id": "m_test"}
-    )
+    response = await client.get(f"/v1/catalog/{SKU}", params={"merchant_id": "m_test"})
     assert response.status_code == 200
     assert response.json()["unit_amount_paise"] == UNIT_PAISE
 
@@ -311,9 +315,7 @@ async def test_audit_export_returns_verified_full_chain_for_audit_admin(audit_ap
     await audit.log_entry(
         {"action": "proposal.evaluate", "outcome": "allowed", "mandate_id": "m-a"}
     )
-    await audit.log_entry(
-        {"action": "payment.create", "outcome": "ok", "mandate_id": "m-b"}
-    )
+    await audit.log_entry({"action": "payment.create", "outcome": "ok", "mandate_id": "m-b"})
 
     response = await client.get(
         "/v1/audit/export",
@@ -373,9 +375,14 @@ async def test_clean_startup_creates_sqlite_directory(tmp_path, monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", [
-    "/v1/catalog?merchant_id=m_test", "/v1/mandates/m-route-1", "/v1/audit/mandate/m-route-1",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/catalog?merchant_id=m_test",
+        "/v1/mandates/m-route-1",
+        "/v1/audit/mandate/m-route-1",
+    ],
+)
 async def test_merchant_reads_require_key(api, path) -> None:
     client, *_ = api
     assert (await client.get(path, headers={"X-API-Key": "invalid"})).status_code == 401
@@ -387,8 +394,10 @@ async def test_register_and_revoke_via_http(api) -> None:
     _, public = generate_es256_keypair()
     registration = {"agent_id": "agent-new", "public_key_pem": public}
     for path, body in [
-        ("agents", registration), ("mandates/store", _mandate().model_dump(mode="json")),
-        ("checkout/propose", _proposal_body()), ("checkout/execute", {"proposal": _proposal_body()}),
+        ("agents", registration),
+        ("mandates/store", _mandate().model_dump(mode="json")),
+        ("checkout/propose", _proposal_body()),
+        ("checkout/execute", {"proposal": _proposal_body()}),
     ]:
         response = await client.post(f"/v1/{path}", json=body, headers={"X-API-Key": "invalid"})
         assert response.status_code == 401
@@ -416,8 +425,9 @@ async def test_checkout_requires_signed_authority(api) -> None:
     client, _, audit, executor = api
     body = {"proposal": _proposal_body(), "protocol": "ap2", "envelope": _mandate().authority()}
     for auth in ["", "Bearer invalid"]:
-        response = await client.post("/v1/checkout/execute", json=body,
-                                     headers={"Authorization": auth})
+        response = await client.post(
+            "/v1/checkout/execute", json=body, headers={"Authorization": auth}
+        )
         assert response.status_code == 401
         assert response.json()["reason_code"] == "invalid_signature"
     assert len(await audit.get_chain("m-route-1")) == 2
@@ -437,24 +447,36 @@ async def test_envelopes_signed_flow(api) -> None:
     registration = {"agent_id": aid, "public_key_pem": public}
     assert (await client.post("/v1/agents", json=registration)).status_code == 200
     assert (await client.post("/v1/mandates/store", json=envelope)).status_code == 200
-    claims = {"sub": aid, "exp": int(mandate.expires_at.timestamp()), "mandate": envelope,
-              "proposal": proposal}
+    claims = {
+        "sub": aid,
+        "exp": int(mandate.expires_at.timestamp()),
+        "mandate": envelope,
+        "proposal": proposal,
+    }
     body = {"protocol": "ap2", "envelope": envelope, "proposal": proposal}
     for changes, kid in [
-        ({"sub": "other"}, aid), ({}, "other"), ({"exp": 1}, aid), ({"exp": None}, aid),
+        ({"sub": "other"}, aid),
+        ({}, "other"),
+        ({"exp": 1}, aid),
+        ({"exp": None}, aid),
         ({"mandate": envelope | {"max_amount_paise": 55_000}}, aid),
         ({"proposal": proposal | {"merchant_id": "m_other"}}, aid),
     ]:
         token = sign_jwt(claims | changes, private, kid)
-        result = await client.post("/v1/envelopes", json=body,
-                                   headers={"Authorization": f"Bearer {token}"})
+        result = await client.post(
+            "/v1/envelopes", json=body, headers={"Authorization": f"Bearer {token}"}
+        )
         assert result.status_code == 401
         assert result.json()["reason_code"] == "invalid_signature"
     executor.execute.assert_not_called()
     token = sign_jwt(claims, private, aid)
     headers = {"Authorization": f"Bearer {token}"}
-    for field, value in [("agent_id", "another"), ("max_amount_paise", 100),
-                         ("sku_allowlist", [SKU]), ("expires_at", "2030-01-01T00:00:00Z")]:
+    for field, value in [
+        ("agent_id", "another"),
+        ("max_amount_paise", 100),
+        ("sku_allowlist", [SKU]),
+        ("expires_at", "2030-01-01T00:00:00Z"),
+    ]:
         changed = body | {"envelope": envelope | {field: value}}
         response = await client.post("/v1/envelopes", json=changed, headers=headers)
         assert response.json()["reason_code"] == "mandate_invalid"
@@ -470,16 +492,23 @@ async def test_denied_agent_cannot_execute_and_merchant_gets_only_its_mandate(ap
     client, _, _, executor = api
     denied = await client.post("/v1/agents/agent-route-1/denylist")
     assert denied.status_code == 200
-    result = await client.post("/v1/checkout/execute", json={
-        "protocol": "ap2", "envelope": _mandate().authority(), "proposal": _proposal_body(),
-    })
+    result = await client.post(
+        "/v1/checkout/execute",
+        json={
+            "protocol": "ap2",
+            "envelope": _mandate().authority(),
+            "proposal": _proposal_body(),
+        },
+    )
     assert result.json()["reason_code"] == "mandate_invalid"
     executor.execute.assert_not_called()
     listing = await client.get("/v1/audit", params={"mandate_id": "m-route-1"})
     assert listing.json()["chain_ok"]
     assert [e["outcome"] for e in listing.json()["entries"]] == ["refusal"]
     assert (await client.get("/v1/audit")).status_code == 403
-    assert (await client.get("/v1/audit", headers={"X-API-Key": "test_audit_admin_api_key"})).json()["chain_ok"]
+    assert (
+        await client.get("/v1/audit", headers={"X-API-Key": "test_audit_admin_api_key"})
+    ).json()["chain_ok"]
 
 
 @pytest.mark.asyncio

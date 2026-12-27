@@ -42,8 +42,11 @@ async def _refuse(
         }
     )
     return CheckoutExecuteResult(
-        mandate_id=proposal.mandate_id, allowed=False, reason_code=reason_code,
-        violations=[reason_code], payment=None,
+        mandate_id=proposal.mandate_id,
+        allowed=False,
+        reason_code=reason_code,
+        violations=[reason_code],
+        payment=None,
     )
 
 
@@ -91,7 +94,9 @@ async def run_execute(
 
     result = await policy.evaluate_proposal(proposal)
     if not result.allowed:
-        return await _refuse(audit, proposal, result.reason_code or "mandate_invalid", mandate.agent_id)
+        return await _refuse(
+            audit, proposal, result.reason_code or "mandate_invalid", mandate.agent_id
+        )
 
     try:
         await vault.reserve_order(mandate, proposal.quoted_total_paise)
@@ -121,10 +126,9 @@ async def run_execute(
         ):
             raise ValueError("Invalid Razorpay order response")
         await vault.record_order(mandate.mandate_id, payment["id"])
-    except PreDispatchTimeout:
-        await vault.release_unsent_order(mandate.mandate_id)
-        return await _refuse(audit, proposal, "executor_failure", mandate.agent_id, retried)
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, PreDispatchTimeout):
+            await vault.release_unsent_order(mandate.mandate_id)
         return await _refuse(audit, proposal, "executor_failure", mandate.agent_id, retried)
 
     metadata = {

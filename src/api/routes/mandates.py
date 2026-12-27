@@ -22,7 +22,8 @@ class AgentRegistration(BaseModel):
 
 @router.post("/agents")
 async def register_agent(
-    body: AgentRegistration, vault: Vault = Depends(get_vault),
+    body: AgentRegistration,
+    vault: Vault = Depends(get_vault),
 ) -> dict[str, str]:
     """Enroll a P-256 public key from the trusted Merchant."""
     try:
@@ -73,7 +74,8 @@ async def store_mandate(
 
 @router.post("/mandates/revoke")
 async def revoke_mandate(
-    body: MandateIdBody, vault: Vault = Depends(get_vault),
+    body: MandateIdBody,
+    vault: Vault = Depends(get_vault),
 ) -> dict[str, str]:
     """Withdraw authorization permanently for this Mandate."""
     if await vault.get_mandate(body.mandate_id) is None:

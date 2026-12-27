@@ -20,7 +20,9 @@ class Settings(BaseSettings):
     )
 
     # Razorpay test-mode credentials
-    RAZORPAY_KEY_ID: str = Field(..., pattern=r"^rzp_test_.+", description="Razorpay test key ID (rzp_test_*)")
+    RAZORPAY_KEY_ID: str = Field(
+        ..., pattern=r"^rzp_test_.+", description="Razorpay test key ID (rzp_test_*)"
+    )
     RAZORPAY_KEY_SECRET: str = Field(..., description="Razorpay test key secret")
     RAZORPAY_WEBHOOK_SECRET: str = Field(..., description="Razorpay webhook secret")
 

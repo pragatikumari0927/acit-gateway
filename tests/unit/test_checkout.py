@@ -211,8 +211,11 @@ async def test_run_execute_retries_once_after_transient_timeout(ctx):
     chain = await ctx[1].get_chain("m-co-1")
     assert [row.outcome for row in chain] == ["ok"]
     assert json.loads(chain[0].metadata_json) == {
-        "retried": True, "order_id": "order_retry", "amount_paise": UNIT_PAISE,
-        "currency": "INR", "merchant_id": "m_test",
+        "retried": True,
+        "order_id": "order_retry",
+        "amount_paise": UNIT_PAISE,
+        "currency": "INR",
+        "merchant_id": "m_test",
     }
     assert await ctx[1].verify_chain() is True
 
@@ -280,7 +283,10 @@ async def test_run_execute_backoff_is_injectable(ctx, monkeypatch):
         slept.append(seconds)
 
     monkeypatch.setattr("src.services.checkout.asyncio.sleep", _fake_sleep)
-    ctx[4].execute.side_effect = [PreDispatchTimeout("chaos"), {"id": "order_backoff", "amount": UNIT_PAISE, "currency": "INR"}]
+    ctx[4].execute.side_effect = [
+        PreDispatchTimeout("chaos"),
+        {"id": "order_backoff", "amount": UNIT_PAISE, "currency": "INR"},
+    ]
 
     result = await _run(ctx, retry_backoff_seconds=0.25)
 

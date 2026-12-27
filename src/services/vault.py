@@ -51,10 +51,15 @@ class Vault:
         """Register once. A retry must never replace a different public key."""
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            await session.exec(insert(AgentRow).values(
-                agent_id=agent_id, public_key_pem=public_key_pem,
-                created_at=datetime.now(UTC).isoformat(),
-            ).on_conflict_do_nothing())
+            await session.exec(
+                insert(AgentRow)
+                .values(
+                    agent_id=agent_id,
+                    public_key_pem=public_key_pem,
+                    created_at=datetime.now(UTC).isoformat(),
+                )
+                .on_conflict_do_nothing()
+            )
             agent = await session.get(AgentRow, agent_id)
             if agent is None or agent.public_key_pem != public_key_pem:
                 raise VaultError("agent_key_conflict")
@@ -72,11 +77,17 @@ class Vault:
             raise VaultError("invalid_payment_state")
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            await session.exec(insert(MandateRow).values(
-                mandate_id=mandate.mandate_id, agent_id=mandate.agent_id,
-                payload=mandate.model_dump_json(), expires_at=mandate.expires_at.isoformat(),
-                revoked=0,
-            ).on_conflict_do_nothing())
+            await session.exec(
+                insert(MandateRow)
+                .values(
+                    mandate_id=mandate.mandate_id,
+                    agent_id=mandate.agent_id,
+                    payload=mandate.model_dump_json(),
+                    expires_at=mandate.expires_at.isoformat(),
+                    revoked=0,
+                )
+                .on_conflict_do_nothing()
+            )
             row = await session.get(MandateRow, mandate.mandate_id)
             if row is None or row.revoked:
                 raise VaultError("mandate_revoked")
@@ -88,14 +99,21 @@ class Vault:
         """Claim a single order and recheck authorization in the same transaction."""
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            result = await session.exec(insert(CheckoutRow).values(
-                mandate_id=mandate.mandate_id, amount_paise=amount_paise,
-            ).on_conflict_do_nothing())
+            result = await session.exec(
+                insert(CheckoutRow)
+                .values(
+                    mandate_id=mandate.mandate_id,
+                    amount_paise=amount_paise,
+                )
+                .on_conflict_do_nothing()
+            )
             if not result.rowcount:
                 raise VaultError("order_already_requested")
             row = await session.get(MandateRow, mandate.mandate_id)
             if (
-                row is None or row.revoked or datetime.now(UTC) >= mandate.expires_at
+                row is None
+                or row.revoked
+                or datetime.now(UTC) >= mandate.expires_at
                 or await session.get(DenylistRow, mandate.agent_id) is not None
                 or Mandate.model_validate_json(row.payload).payment_status == "captured"
             ):
@@ -105,10 +123,12 @@ class Vault:
     async def release_unsent_order(self, mandate_id: str) -> None:
         """Release a reservation only after a confirmed pre-dispatch failure."""
         async with AsyncSession(self.engine) as session:
-            await session.exec(delete(CheckoutRow).where(
-                col(CheckoutRow.mandate_id) == mandate_id,
-                col(CheckoutRow.order_id).is_(None),
-            ))
+            await session.exec(
+                delete(CheckoutRow).where(
+                    col(CheckoutRow.mandate_id) == mandate_id,
+                    col(CheckoutRow.order_id).is_(None),
+                )
+            )
             await session.commit()
 
     async def record_order(self, mandate_id: str, order_id: str) -> None:

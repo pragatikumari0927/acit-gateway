@@ -125,9 +125,7 @@ async def test_evaluate_proposal_invented_discount_over_percent(vault, catalog):
     from src.services.policy import PolicyEngine
 
     engine = PolicyEngine(vault, catalog)
-    result = await engine.evaluate_proposal(
-        _proposal(quoted_discount_paise=MAX_DISCOUNT_QTY1 + 1)
-    )
+    result = await engine.evaluate_proposal(_proposal(quoted_discount_paise=MAX_DISCOUNT_QTY1 + 1))
     assert result.allowed is False
     assert result.reason_code == "invented_discount"
 
@@ -218,8 +216,10 @@ async def test_vault_get_mandate_roundtrip(tmp_path):
         ({"quoted_total_paise": 20_000}, "total_mismatch"),
         ({"quoted_discount_paise": 100}, "total_mismatch"),
         ({"items": []}, "empty_cart"),
-        ({"items": [OrderItem(sku=SKU, quantity=22, unit_amount_paise=UNIT_PAISE)] * 2},
-         "insufficient_inventory"),
+        (
+            {"items": [OrderItem(sku=SKU, quantity=22, unit_amount_paise=UNIT_PAISE)] * 2},
+            "insufficient_inventory",
+        ),
         ({"copy": "Only 2 left"}, "dark_pattern"),
         ({"copy": "Expires in 3 minutes"}, "dark_pattern"),
     ],

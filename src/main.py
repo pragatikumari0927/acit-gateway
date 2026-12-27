@@ -9,7 +9,13 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from src.api.dependencies import get_audit, get_catalog, get_idempotency, get_vault, require_merchant
+from src.api.dependencies import (
+    get_audit,
+    get_catalog,
+    get_idempotency,
+    get_vault,
+    require_merchant,
+)
 from src.api.routes import audit as audit_routes
 from src.api.routes import catalog as catalog_routes
 from src.api.routes import checkout as checkout_routes
@@ -191,6 +197,7 @@ app = FastAPI(
     openapi_url="/openapi.json",
 )
 
+
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     """Log incoming requests."""
@@ -263,7 +270,11 @@ async def razorpay_webhook(
     provider_id = request.headers.get("X-Razorpay-Event-Id")
     event_id = f"razorpay:{provider_id}" if provider_id else event_idempotency_key(payload)
     result = await apply_verified_event(
-        store=store, vault=vault, audit=audit, payload=payload, event_id=event_id,
+        store=store,
+        vault=vault,
+        audit=audit,
+        payload=payload,
+        event_id=event_id,
     )
     return Response(content=json.dumps(result), media_type="application/json")
 

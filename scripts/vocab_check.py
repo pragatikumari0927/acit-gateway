@@ -52,7 +52,9 @@ def check_file(path: str) -> list[str]:
     # Check words, not fragments of identifiers (order_by), module imports,
     # endpoint paths, or names of concrete Razorpay and SQLite operations.
     content = re.sub(r"(?m)^\s*(?:from|import)\s+.*$", "", content)
-    content = re.sub(r"\b(?:Razorpay (?:order|webhook)|webhook signature|SQLite transaction)\b", "", content)
+    content = re.sub(
+        r"\b(?:Razorpay (?:order|webhook)|webhook signature|SQLite transaction)\b", "", content
+    )
     violations = []
     for p in PATTERNS:
         if re.search(rf"(?<!/)\b{re.escape(p)}\b", content):

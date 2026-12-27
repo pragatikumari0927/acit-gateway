@@ -75,7 +75,10 @@ class AuditLogger:
         return row.entry_hash
 
     async def log_entry(
-        self, entry: dict[str, Any], *, session: AsyncSession | None = None,
+        self,
+        entry: dict[str, Any],
+        *,
+        session: AsyncSession | None = None,
     ) -> str:
         """Append in the caller's existing SQLite transaction, or reserve the writer."""
         if session is not None:
@@ -133,9 +136,5 @@ class AuditLogger:
         """
         await self._ensure_schema_once()
         async with AsyncSession(self.engine) as session:
-            stmt = (
-                select(AuditRow)
-                .where(AuditRow.mandate_id == mandate_id)
-                .order_by(_APPEND_ORDER)
-            )
+            stmt = select(AuditRow).where(AuditRow.mandate_id == mandate_id).order_by(_APPEND_ORDER)
             return list((await session.exec(stmt)).all())

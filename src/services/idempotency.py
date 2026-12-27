@@ -85,4 +85,3 @@ class IdempotencyStore:
                 return
             await session.delete(row)
             await session.commit()
-

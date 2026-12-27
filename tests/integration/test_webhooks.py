@@ -44,10 +44,9 @@ def _sign_payload(body: str, secret: str) -> str:
     """Generate HMAC-SHA256 signature for testing."""
     import hashlib
     import hmac
+
     return hmac.new(
-        key=secret.encode("utf-8"),
-        msg=body.encode("utf-8"),
-        digestmod=hashlib.sha256
+        key=secret.encode("utf-8"), msg=body.encode("utf-8"), digestmod=hashlib.sha256
     ).hexdigest()
 
 
@@ -123,20 +122,20 @@ def test_webhook_valid_signature():
 def test_webhook_invalid_signature():
     """Test webhook with invalid signature returns 401."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     payload = _make_webhook_payload()
     body = json.dumps(payload)
     # Wrong signature
     signature = "invalid_signature"
-    
+
     response = client.post(
         "/webhooks/razorpay",
         content=body,
         headers={"X-Razorpay-Signature": signature},
     )
-    
+
     assert response.status_code == 401
     assert "Invalid webhook signature" in response.json()["detail"]
 
@@ -144,18 +143,18 @@ def test_webhook_invalid_signature():
 def test_webhook_missing_signature():
     """Test webhook without signature header returns 400."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     payload = _make_webhook_payload()
     body = json.dumps(payload)
-    
+
     response = client.post(
         "/webhooks/razorpay",
         content=body,
         # No X-Razorpay-Signature header
     )
-    
+
     assert response.status_code == 400
     assert "Missing X-Razorpay-Signature header" in response.json()["detail"]
 
@@ -163,13 +162,13 @@ def test_webhook_missing_signature():
 def test_webhook_idempotency():
     """Test webhook idempotency - duplicate payload returns already_processed."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     payload = _make_webhook_payload(payment_id="pay_idempotent123", order_id="order_idempotent123")
     body = json.dumps(payload)
     signature = _sign_payload(body, "test_webhook_secret")
-    
+
     # First request
     response1 = client.post(
         "/webhooks/razorpay",
@@ -192,14 +191,16 @@ def test_webhook_idempotency():
 def test_webhook_different_events_different_idempotency():
     """Test different events with same payment get different idempotency keys."""
     from src.main import app
-    
+
     client = TestClient(app)
-    
+
     # Event 1: payment.captured
-    payload1 = _make_webhook_payload(event="payment.captured", payment_id="pay_same", order_id="order_same")
+    payload1 = _make_webhook_payload(
+        event="payment.captured", payment_id="pay_same", order_id="order_same"
+    )
     body1 = json.dumps(payload1)
     sig1 = _sign_payload(body1, "test_webhook_secret")
-    
+
     response1 = client.post(
         "/webhooks/razorpay",
         content=body1,
@@ -209,7 +210,9 @@ def test_webhook_different_events_different_idempotency():
     assert response1.json()["status"] == "not_applied"
 
     # Event 2: payment.failed (different event type, same payment)
-    payload2 = _make_webhook_payload(event="payment.failed", payment_id="pay_same", order_id="order_same")
+    payload2 = _make_webhook_payload(
+        event="payment.failed", payment_id="pay_same", order_id="order_same"
+    )
     body2 = json.dumps(payload2)
     sig2 = _sign_payload(body2, "test_webhook_secret")
 
@@ -489,7 +492,9 @@ def test_failed_apply_releases_claim_so_retry_can_apply(isolated_webhook_service
     asyncio.run(_store_order(vault, _mandate(mandate_id="order_retry_apply")))
 
     calls = {"n": 0}
-    real = __import__("src.services.webhook_apply", fromlist=["apply_verified_event"]).apply_verified_event
+    real = __import__(
+        "src.services.webhook_apply", fromlist=["apply_verified_event"]
+    ).apply_verified_event
 
     async def boom(*args, **kwargs):
         calls["n"] += 1
@@ -521,8 +526,6 @@ def test_failed_apply_releases_claim_so_retry_can_apply(isolated_webhook_service
     assert asyncio.run(store.seen(event_id)) is True
 
 
-
-
 def test_provider_order_mapping_and_event_ids(isolated_webhook_services) -> None:
     """Razorpay payment IDs differ from order IDs and Mandate IDs."""
     import asyncio
@@ -544,10 +547,14 @@ def test_provider_order_mapping_and_event_ids(isolated_webhook_services) -> None
         body = _make_webhook_payload(event=event, payment_id=payment, order_id="order_bound")
         body["payload"]["payment"]["entity"].update(amount=amount, notes=[])
         raw = json.dumps(body)
-        return client.post("/webhooks/razorpay", content=raw, headers={
-            "X-Razorpay-Signature": _sign_payload(raw, "test_webhook_secret"),
-            "X-Razorpay-Event-Id": event_id,
-        }).json()
+        return client.post(
+            "/webhooks/razorpay",
+            content=raw,
+            headers={
+                "X-Razorpay-Signature": _sign_payload(raw, "test_webhook_secret"),
+                "X-Razorpay-Event-Id": event_id,
+            },
+        ).json()
 
     assert send("payment.captured", "pay_bad", "evt_bad", 900)["reason"] == "order_mismatch"
     assert send("payment.failed", "pay_1", "evt_1")["status"] == "applied"
@@ -562,7 +569,8 @@ def test_provider_order_mapping_and_event_ids(isolated_webhook_services) -> None
 
 
 def test_payment_and_event_roll_back_if_audit_cannot_append(
-    isolated_webhook_services, monkeypatch,
+    isolated_webhook_services,
+    monkeypatch,
 ) -> None:
     import asyncio
     from src.main import app

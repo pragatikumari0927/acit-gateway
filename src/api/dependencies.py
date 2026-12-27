@@ -30,8 +30,7 @@ _audit_admin_api_key = APIKeyHeader(
     name="X-API-Key",
     scheme_name="AuditAdminApiKey",
     description=(
-        "Dedicated merchant/operator API key carrying the server-assigned "
-        "`audit:admin` scope."
+        "Dedicated merchant/operator API key carrying the server-assigned " "`audit:admin` scope."
     ),
     auto_error=False,
 )
@@ -41,10 +40,10 @@ def _db_path_from_url(url: str) -> str:
     """Convert a sqlite URL to a filesystem path suitable for aiosqlite."""
     prefix = "sqlite+aiosqlite:///"
     if url.startswith(prefix):
-        return url[len(prefix):]
+        return url[len(prefix) :]
     prefix2 = "sqlite:///"
     if url.startswith(prefix2):
-        return url[len(prefix2):]
+        return url[len(prefix2) :]
     return url
 
 
@@ -96,7 +95,8 @@ def require_merchant(api_key: str | None = Security(_merchant_key)) -> None:
     """Authenticate the trusted merchant service, independently of the Agent JWT."""
     if not api_key or not hmac.compare_digest(api_key.encode(), settings.API_KEY.encode()):
         raise HTTPException(
-            status_code=401, detail="Invalid or missing API key",
+            status_code=401,
+            detail="Invalid or missing API key",
             headers={"WWW-Authenticate": "ApiKey"},
         )
 
@@ -116,25 +116,13 @@ def require_audit_admin(
     api_key: str | None = Security(_audit_admin_api_key),
 ) -> None:
     """Authorize full Audit export for an operator with the audit-admin scope."""
-    if not api_key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-    is_audit_admin = hmac.compare_digest(api_key.encode(), settings.AUDIT_ADMIN_API_KEY.encode())
-    is_operator = hmac.compare_digest(api_key.encode(), settings.API_KEY.encode())
-    if not is_audit_admin and not is_operator:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-    if not is_audit_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required scope: {AUDIT_ADMIN_SCOPE}",
-        )
+    if api_key and hmac.compare_digest(api_key.encode(), settings.AUDIT_ADMIN_API_KEY.encode()):
+        return
+    require_merchant(api_key)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Missing required scope: {AUDIT_ADMIN_SCOPE}",
+    )
 
 
 @lru_cache

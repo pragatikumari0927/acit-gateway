@@ -47,7 +47,9 @@ async def test_vault_injects_db_path_and_registers(tmp_path):
 
     db = tmp_path / "v.db"
     v = Vault(db)
-    await v.register_agent("agent-1", "-----BEGIN PUBLIC KEY-----\nMII...\n-----END PUBLIC KEY-----")
+    await v.register_agent(
+        "agent-1", "-----BEGIN PUBLIC KEY-----\nMII...\n-----END PUBLIC KEY-----"
+    )
     # no exception == registered
 
 

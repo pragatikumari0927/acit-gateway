@@ -141,6 +141,7 @@ async def test_payment_update_does_not_revert_other_mandate_fields(tmp_path):
     lowered = original.model_copy(update={"max_amount_paise": 1_000})
     await _store_order(vault, lowered)
     from src.services.vault import VaultError
+
     with pytest.raises(VaultError, match="mandate_conflict"):
         await vault.store_mandate(original)
 

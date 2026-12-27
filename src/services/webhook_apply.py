@@ -58,22 +58,32 @@ async def apply_verified_event(
         status = _STATUSES[event]
         try:
             mandate = await vault.apply_payment_update(
-                session, order_id, entity.get("amount", 0), entity.get("currency", ""),
-                status, payment_id,
+                session,
+                order_id,
+                entity.get("amount", 0),
+                entity.get("currency", ""),
+                status,
+                payment_id,
             )
         except VaultError as exc:
             return {"status": "not_applied", "reason": exc.reason_code}
 
-        await audit.log_entry({
-            "action": "webhook.apply",
-            "outcome": status,
-            "mandate_id": mandate.mandate_id,
-            "agent_id": mandate.agent_id,
-            "metadata_json": json.dumps({
-                "event_id": event_id,
-                "event_type": event,
-                "order_id": order_id,
-                "payment_id": payment_id,
-            }, separators=(",", ":")),
-        }, session=session)
+        await audit.log_entry(
+            {
+                "action": "webhook.apply",
+                "outcome": status,
+                "mandate_id": mandate.mandate_id,
+                "agent_id": mandate.agent_id,
+                "metadata_json": json.dumps(
+                    {
+                        "event_id": event_id,
+                        "event_type": event,
+                        "order_id": order_id,
+                        "payment_id": payment_id,
+                    },
+                    separators=(",", ":"),
+                ),
+            },
+            session=session,
+        )
         return {"status": "applied"}
