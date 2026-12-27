@@ -84,6 +84,12 @@ A 64-way replay originally made 120 simulated provider reads. [Identical overlap
 
 Concurrent checkout and webhook writes used pooled connections while waiting for SQLite. [Write sessions](../src/db/core.py) now queue per engine before taking a connection. Waiting tasks can be cancelled without consuming a connection. Each service shares its first schema check among concurrent readers and only queues for missing tables. The [comparison](BENCHMARKS.md#sqlite-write-contention) tracks throughput, median latency and tail latency separately. CI gates the [scheduling behavior](../tests/integration/test_sqlite_writers.py) independently of host speed.
 
+## 28 December 2026 · Observing recovery
+
+HTTP 200 can represent a successful order, a policy refusal or a lost provider response. The [Gateway dashboard](OBSERVABILITY.md) counts decisions separately. In the local demo one lost response, one early webhook retry and one successful reconciliation occur in each cycle. A trace covers a request, while the verified Audit chain records durable evidence across requests.
+
+The Gateway owns a scoped OpenTelemetry exporter. FastAPI's automatic instrumentation can emit raw paths and queries through an ambient provider, so it stays off. Regression tests cover concurrent correlation, an injected Audit failure, error-span privacy and the absence of a second export path.
+
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.

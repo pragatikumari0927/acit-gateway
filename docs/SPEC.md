@@ -122,6 +122,7 @@ The service runs on port 8000. Open `/docs` for the request schemas. The [execut
 | Method | Path | Credentials | Purpose |
 | --- | --- | --- | --- |
 | GET | `/health` | Public | Liveness, returns `status: healthy` |
+| GET | `/metrics` | Dedicated Bearer token | Optional Prometheus scrape. Disabled by default and omitted from OpenAPI |
 | GET | `/v1/catalog`, `/v1/catalog/{sku}` | Merchant | Supply `merchant_id` as a query parameter |
 | POST | `/v1/agents` | Merchant | Register `agent_id` and P-256 `public_key_pem` |
 | POST | `/v1/agents/{agent_id}/denylist` | Merchant | Block the Agent |
@@ -136,6 +137,10 @@ The service runs on port 8000. Open `/docs` for the request schemas. The [execut
 | GET | `/v1/audit`, `/v1/audit/export` | Audit admin | Export verified full chain |
 | POST | `/webhooks/razorpay` | Razorpay signature | Apply test payment events |
 | POST | `/mcp/` | Merchant | Optional JSON-RPC Catalog tool when MCP is enabled |
+
+### Request correlation
+
+Each HTTP response except a metrics scrape carries a new `X-Request-ID`, the W3C trace ID in `X-Trace-ID` and seconds to response headers in `X-Process-Time`. A valid incoming `traceparent` can join an upstream trace. These IDs carry no authority. See [telemetry](OBSERVABILITY.md) for the data collected and the dedicated scrape credential.
 
 ### Signing and credentials
 

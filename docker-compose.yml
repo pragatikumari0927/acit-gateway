@@ -17,6 +17,8 @@ services:
       - DATABASE_URL=sqlite:///./data/acit.db
       - CHAOS_ENABLED=${CHAOS_ENABLED:-false}
       - CHAOS_FAILURE_RATE=${CHAOS_FAILURE_RATE:-0.05}
+      - METRICS_TOKEN=${METRICS_TOKEN:-}
+      - OTLP_TRACES_ENDPOINT=${OTLP_TRACES_ENDPOINT:-}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - MCP_ENABLED=${MCP_ENABLED:-false}
     volumes:

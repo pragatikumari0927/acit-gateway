@@ -8,7 +8,7 @@ ACIT checks the signed cart against the Merchant’s Catalog and the User’s sp
 
 The Agent runs outside the gateway and keeps its private signing key. Deterministic Python checks the request. The gateway handles no card details or live funds.
 
-[Transaction explorer](#explore-the-audit-trail) · [Benchmarks](#benchmark-checkout) · [Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
+[Transaction explorer](#explore-the-audit-trail) · [Benchmarks](#benchmark-checkout) · [Grafana](#watch-a-recovery-in-grafana) · [Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
 
 ## Explore the audit trail
 
@@ -62,6 +62,20 @@ The Docker test requires exactly **two provider reads for 64 simultaneous recove
 
 See the [before-and-after measurements](docs/BENCHMARKS.md#sqlite-write-contention) or the [latest Docker runs](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml?query=branch%3Amain). Add `--json` for raw samples. The provider runs in memory, so these measurements exclude network and Razorpay latency.
 
+## Watch a recovery in Grafana
+
+A refused checkout and a successful order can both return HTTP 200. Watch the decisions alongside HTTP status, request latency and payment retries in a local stack. Docker Compose runs signed scenarios against a simulated Razorpay adapter. No keys or `.env` file are needed.
+
+```sh
+docker compose -f compose.observability.yml up --build -d
+```
+
+Open [Grafana](http://127.0.0.1:3000) and allow about 30 seconds for the charts to populate. Each cycle deliberately loses one order response. **Execution failures** and **Orders recovered** should rise together. Choose **Explore traces** to inspect individual requests in Jaeger.
+
+[![Grafana showing checkout decisions, duplicate payment events, HTTP status and p95 latency from the local simulator](docs/images/grafana.png)](docs/OBSERVABILITY.md)
+
+See the [observability guide](docs/OBSERVABILITY.md) for trace IDs, metrics access and configuration. Stop the demo and remove its data with `docker compose -f compose.observability.yml down -v`.
+
 ## Failure scenarios
 
 | What goes wrong | How the gateway responds | Test |
@@ -77,7 +91,7 @@ The [checkout repair notes](docs/MEMORY.md#27-december-2026--checkout-repair) ex
 ## Run against Razorpay test mode
 
 1. Copy `.env.example` to `.env`. Replace every credential placeholder. Use only an `rzp_test_` key ID and its matching secret. Configure a separate webhook secret and two different random values for `API_KEY` and `AUDIT_ADMIN_API_KEY`. Keep all three secrets private. For each random value, run `python -c "import secrets; print(secrets.token_hex(32))"` locally.
-2. Start the API with `uv run --locked uvicorn src.main:app --host 127.0.0.1 --port 8000` or `docker compose up --build --wait`. Visit [health](http://127.0.0.1:8000/health) and [interactive API docs](http://127.0.0.1:8000/docs).
+2. Start the API with `uv run --locked uvicorn src.main:app --host 127.0.0.1 --port 8000 --no-access-log` or `docker compose up --build --wait`. Visit [health](http://127.0.0.1:8000/health) and [interactive API docs](http://127.0.0.1:8000/docs).
 3. In a second terminal, use the same checkout and configuration. The following command requests **one Razorpay test order** through the server on localhost.
 
 ```sh
@@ -132,7 +146,7 @@ The [API contract](docs/SPEC.md) describes the signed fields. The AP2, TAP, P3P 
 ```sh
 uv sync --locked --extra dev
 uv run --locked --extra dev pytest -q --cov=src --cov-fail-under=80
-uv run --locked --extra dev ruff check src tests scripts/vocab_check.py
+uv run --locked --extra dev ruff check src tests observability scripts/vocab_check.py
 uv run --locked --extra dev mypy src
 uv run --locked --extra dev bandit -q -r src
 uv run --locked python scripts/vocab_check.py

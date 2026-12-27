@@ -21,6 +21,7 @@ Run `uv run --locked python -m src.demo` for a credential-free example. It uses 
 | SQLite writer scheduling and startup | [Database helpers](../src/db/core.py) | [Concurrent storage tests](../tests/integration/test_sqlite_writers.py) |
 | Offline transaction explorer | [Generator](../src/dashboard.py) and [viewer](../src/static/dashboard.js) | [Snapshot](../tests/integration/test_dashboard.py) and [browser](../tests/browser/dashboard.py) |
 | Offline performance and concurrency | [Benchmark](../src/benchmark.py) and [SDK simulator](../src/offline.py) | [CLI tests](../tests/integration/test_benchmark.py) and [Docker workload](BENCHMARKS.md) |
+| HTTP metrics, structured logs and tracing | [Instrumentation](../src/observability.py) and [local stack](OBSERVABILITY.md) | [HTTP tests](../tests/integration/test_observability.py) and [Compose smoke test](../tests/browser/observability.py) |
 | Provider faults | [Executor](../src/services/executor.py) | [Chaos tests](../tests/chaos/) |
 
 ## Change discipline
