@@ -143,3 +143,26 @@ def test_parse_envelope_missing_expires_at_raises_reason_code():
     with pytest.raises(ProtocolParseError) as exc:
         parse_envelope(Protocol.AP2, bad)
     assert exc.value.reason_code == "missing_expires_at"
+
+
+@pytest.mark.parametrize("bad", [
+    {"expires_at": "no date"}, {"expires_at": "2030-01-01T00:00:00"},
+    {"agent_id": None, "agent": []}, {"items": [None]}, {"items": "SKU-001"},
+    {"max_amount_paise": 1.5}, {"max_amount_paise": True}, {"sku_allowlist": "S"},
+    {"protocol": "tap"}, {"id": "other-mandate"}, {"maxAmount": 0},
+])
+def test_invalid_envelopes_have_coded_failures(bad) -> None:
+    envelope = {
+        "mandate_id": "m1", "agent_id": "a1", "max_amount_paise": 100,
+        "sku_allowlist": ["S"], "expires_at": "2030-01-01T00:00:00Z",
+    }
+    with pytest.raises(ProtocolParseError):
+        parse_envelope("ap2", envelope | bad)
+
+
+def test_legacy_envelope_aliases_preserve_user_and_zero_bound() -> None:
+    parsed = parse_envelope("tap", {
+        "mandate": {"id": "mandate"}, "agent": {"id": "agent"}, "user_id": "user",
+        "maxAmount": 0, "skus": ["sku"], "expiresAt": "2030-01-01T00:00:00Z",
+    })
+    assert (parsed.user_id, parsed.max_amount_paise) == ("user", 0)
