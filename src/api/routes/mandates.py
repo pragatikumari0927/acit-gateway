@@ -92,3 +92,12 @@ async def read_mandate(
     if mandate is None:
         raise HTTPException(status_code=404, detail="mandate_not_found")
     return mandate
+
+
+@router.post("/agents/{agent_id}/denylist")
+async def deny_agent(agent_id: str, vault: Vault = Depends(get_vault)) -> dict[str, str]:
+    """Block further Mandate use by a registered Agent."""
+    if not await vault.has_agent(agent_id):
+        raise HTTPException(status_code=404, detail="unknown_agent")
+    await vault.add_to_denylist(agent_id)
+    return {"agent_id": agent_id}

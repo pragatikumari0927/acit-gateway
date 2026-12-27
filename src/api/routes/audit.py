@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from src.api.dependencies import require_merchant, get_audit, require_audit_admin
+from src.api.dependencies import get_audit, require_audit_admin, require_audit_reader, require_merchant
 from src.db.models import AuditRow
 from src.models.audit import AuditEntry
 from src.services.audit import AuditLogger
@@ -44,10 +44,27 @@ async def audit_export(
     audit: AuditLogger = Depends(get_audit),
 ) -> dict[str, bool | list[AuditEntry]]:
     """Return the verified full Audit chain to an audit-admin operator."""
+    return await _verified_entries(audit)
+
+
+@router.get("/audit", dependencies=[Depends(require_audit_reader)])
+async def query_audit(
+    mandate_id: str | None = None,
+    audit: AuditLogger = Depends(get_audit),
+) -> dict[str, bool | list[AuditEntry]]:
+    """Verify the complete chain before filtering to the requested Mandate."""
+    return await _verified_entries(audit, mandate_id)
+
+
+async def _verified_entries(
+    audit: AuditLogger, mandate_id: str | None = None,
+) -> dict[str, bool | list[AuditEntry]]:
     rows = await audit.get_full_chain()
     if not await audit.verify_chain(rows):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Audit chain verification failed",
         )
-    return {"chain_ok": True, "entries": [_to_audit_entry(row) for row in rows]}
+    entries = [_to_audit_entry(row) for row in rows
+               if mandate_id is None or row.mandate_id == mandate_id]
+    return {"chain_ok": True, "entries": entries}

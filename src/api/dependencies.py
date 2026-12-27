@@ -101,6 +101,17 @@ def require_merchant(api_key: str | None = Security(_merchant_key)) -> None:
         )
 
 
+def require_audit_reader(
+    mandate_id: str | None = None,
+    api_key: str | None = Security(_merchant_key),
+) -> None:
+    """Unfiltered reads need the same privileges as full export."""
+    if mandate_id is None:
+        require_audit_admin(api_key)
+    else:
+        require_merchant(api_key)
+
+
 def require_audit_admin(
     api_key: str | None = Security(_audit_admin_api_key),
 ) -> None:

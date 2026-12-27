@@ -204,9 +204,7 @@ class Vault:
         await self._ensure_schema_once()
         now = datetime.now(UTC).isoformat()
         async with AsyncSession(self.engine) as session:
-            existing = await session.get(DenylistRow, agent_id)
-            if existing:
-                existing.added_at = now
-            else:
-                session.add(DenylistRow(agent_id=agent_id, added_at=now))
+            await session.exec(
+                insert(DenylistRow).values(agent_id=agent_id, added_at=now).on_conflict_do_nothing()
+            )
             await session.commit()

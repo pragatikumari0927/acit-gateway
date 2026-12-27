@@ -463,3 +463,33 @@ async def test_envelopes_signed_flow(api) -> None:
     assert response.json()["payment"]["id"] == "order_test_route"
     executor.execute.assert_called_once()
     assert await audit.verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_denied_agent_cannot_execute_and_merchant_gets_only_its_mandate(api) -> None:
+    client, _, _, executor = api
+    denied = await client.post("/v1/agents/agent-route-1/denylist")
+    assert denied.status_code == 200
+    result = await client.post("/v1/checkout/execute", json={
+        "protocol": "ap2", "envelope": _mandate().authority(), "proposal": _proposal_body(),
+    })
+    assert result.json()["reason_code"] == "mandate_invalid"
+    executor.execute.assert_not_called()
+    listing = await client.get("/v1/audit", params={"mandate_id": "m-route-1"})
+    assert listing.json()["chain_ok"]
+    assert [e["outcome"] for e in listing.json()["entries"]] == ["refusal"]
+    assert (await client.get("/v1/audit")).status_code == 403
+    assert (await client.get("/v1/audit", headers={"X-API-Key": "test_audit_admin_api_key"})).json()["chain_ok"]
+
+
+@pytest.mark.asyncio
+async def test_parallel_delivery_creates_just_one_order(api) -> None:
+    import asyncio
+
+    client, _, audit, executor = api
+    body = {"proposal": _proposal_body(), "protocol": "ap2", "envelope": _mandate().authority()}
+    responses = await asyncio.gather(*(client.post("/v1/envelopes", json=body) for _ in range(6)))
+    assert sum(r.json()["allowed"] for r in responses) == 1
+    executor.execute.assert_called_once()
+    assert len(await audit.get_chain("m-route-1")) == 6
+    assert await audit.verify_chain()
