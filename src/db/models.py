@@ -54,3 +54,13 @@ class AuditRow(SQLModel, table=True):
     metadata_json: str | None = None
     previous_hash: str
     entry_hash: str
+
+
+class CheckoutRow(SQLModel, table=True):
+    """One order reservation per Mandate. A pending order must be reconciled."""
+
+    __tablename__ = "checkout_orders"
+
+    mandate_id: str = Field(primary_key=True)
+    amount_paise: int
+    order_id: str | None = Field(default=None, unique=True)

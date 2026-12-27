@@ -27,7 +27,7 @@ class PaymentExecutor:
         if not str(key_id).startswith("rzp_test_"):
             raise RuntimeError("Razorpay TEST MODE only")
         if client is None:
-            import razorpay
+            import razorpay  # type: ignore[import-untyped]
 
             client = razorpay.Client(auth=(key_id, settings.RAZORPAY_KEY_SECRET))
         self._client = client
@@ -46,13 +46,15 @@ class PaymentExecutor:
         payload: dict[str, Any] = {"amount": amount, "currency": currency}
         if receipt is not None:
             payload["receipt"] = receipt
-        return self._client.order.create(payload)
+        result: dict[str, Any] = self._client.order.create(payload, timeout=(3, 10))
+        return result
 
     def capture_payment(self, payment_id: str, amount: int) -> dict[str, Any]:
         """Capture a Razorpay payment (amount in paise)."""
         if self._chaos is not None:
             self._chaos.inject_failure("razorpay_capture_payment")
-        return self._client.payment.capture(payment_id, amount)
+        result: dict[str, Any] = self._client.payment.capture(payment_id, amount, timeout=(3, 10))
+        return result
 
     def execute(
         self,

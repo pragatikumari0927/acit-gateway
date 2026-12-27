@@ -59,7 +59,7 @@ def test_capture_payment_calls_client():
     client.payment.capture.return_value = {"id": "pay_test_1", "status": "captured"}
     ex = _executor(client)
     result = ex.capture_payment("pay_test_1", 19900)
-    client.payment.capture.assert_called_once_with("pay_test_1", 19900)
+    client.payment.capture.assert_called_once_with("pay_test_1", 19900, timeout=(3, 10))
     assert result["status"] == "captured"
 
 

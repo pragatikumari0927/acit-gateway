@@ -14,6 +14,7 @@ from src.models.proposal import Proposal
 from src.services.audit import AuditLogger
 from src.services.catalog import CatalogService
 from src.services.checkout import run_execute
+from src.services.chaos import PreDispatchTimeout
 from src.services.firewall import PromptFirewall
 from src.services.policy import PolicyEngine
 from src.services.vault import Vault
@@ -74,7 +75,7 @@ async def ctx(tmp_path):
     policy = PolicyEngine(vault, catalog)
     firewall = PromptFirewall()
     executor = MagicMock()
-    executor.execute.return_value = {"id": "order_unit", "amount": UNIT_PAISE}
+    executor.execute.return_value = {"id": "order_unit", "amount": UNIT_PAISE, "currency": "INR"}
     private, public = generate_es256_keypair()
     await vault.register_agent("agent-co-1", public)
     await vault.store_mandate(_mandate())
@@ -187,7 +188,7 @@ async def test_run_execute_policy_refuse_skips_money(ctx):
 
 @pytest.mark.asyncio
 async def test_run_execute_executor_failure_is_refusal(ctx):
-    ctx[4].execute.side_effect = TimeoutError("chaos")
+    ctx[4].execute.side_effect = PreDispatchTimeout("chaos")
     result = await _run(ctx)
     assert result.allowed is False
     assert result.reason_code == "executor_failure"
@@ -198,8 +199,8 @@ async def test_run_execute_executor_failure_is_refusal(ctx):
 @pytest.mark.asyncio
 async def test_run_execute_retries_once_after_transient_timeout(ctx):
     """A single injected timeout is recovered by the retry, not refused."""
-    payment = {"id": "order_retry", "amount": UNIT_PAISE}
-    ctx[4].execute.side_effect = [TimeoutError("chaos"), payment]
+    payment = {"id": "order_retry", "amount": UNIT_PAISE, "currency": "INR"}
+    ctx[4].execute.side_effect = [PreDispatchTimeout("chaos"), payment]
 
     result = await _run(ctx)
 
@@ -209,15 +210,17 @@ async def test_run_execute_retries_once_after_transient_timeout(ctx):
     assert ctx[4].execute.call_count == 2
     chain = await ctx[1].get_chain("m-co-1")
     assert [row.outcome for row in chain] == ["ok"]
-    # A lost first response can leave an orphan order; the chain must show it.
-    assert json.loads(chain[0].metadata_json) == {"retried": True}
+    assert json.loads(chain[0].metadata_json) == {
+        "retried": True, "order_id": "order_retry", "amount_paise": UNIT_PAISE,
+        "currency": "INR", "merchant_id": "m_test",
+    }
     assert await ctx[1].verify_chain() is True
 
 
 @pytest.mark.asyncio
 async def test_run_execute_retry_is_bounded_to_one_extra_attempt(ctx):
     """Two timeouts still refuse; the executor is never called a third time."""
-    ctx[4].execute.side_effect = TimeoutError("chaos")
+    ctx[4].execute.side_effect = PreDispatchTimeout("chaos")
 
     result = await _run(ctx)
 
@@ -234,16 +237,12 @@ async def test_run_execute_retry_is_bounded_to_one_extra_attempt(ctx):
 
 
 @pytest.mark.asyncio
-async def test_run_execute_retries_5xx_shaped_failure(ctx):
-    """A 5xx from Razorpay is transient and gets the one retry."""
-    payment = {"id": "order_5xx", "amount": UNIT_PAISE}
-    ctx[4].execute.side_effect = [_HttpError(502), payment]
-
+async def test_run_execute_does_not_repost_after_server_error(ctx):
+    """No guarantee that a failed response means an order wasn't created."""
+    ctx[4].execute.side_effect = _HttpError(502)
     result = await _run(ctx)
-
-    assert result.allowed is True
-    assert result.payment == payment
-    assert ctx[4].execute.call_count == 2
+    assert result.reason_code == "executor_failure"
+    ctx[4].execute.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -281,7 +280,7 @@ async def test_run_execute_backoff_is_injectable(ctx, monkeypatch):
         slept.append(seconds)
 
     monkeypatch.setattr("src.services.checkout.asyncio.sleep", _fake_sleep)
-    ctx[4].execute.side_effect = [TimeoutError("chaos"), {"id": "order_backoff"}]
+    ctx[4].execute.side_effect = [PreDispatchTimeout("chaos"), {"id": "order_backoff", "amount": UNIT_PAISE, "currency": "INR"}]
 
     result = await _run(ctx, retry_backoff_seconds=0.25)
 
@@ -295,4 +294,38 @@ async def test_proposal_copy_filtered_even_with_clean_envelope(ctx, copy) -> Non
     result = await _run(ctx, proposal=_proposal(copy=copy))
     assert result.reason_code == "idpi_detected"
     ctx[4].execute.assert_not_called()
+    assert (await ctx[1].get_full_chain())[0].outcome == "refusal"
+
+
+@pytest.mark.asyncio
+async def test_one_order_per_mandate_even_after_reopening_database(ctx) -> None:
+    first = await _run(ctx)
+    assert first.allowed
+    vault = Vault(ctx[0].db_path)
+    repeated = await _run((vault, *ctx[1:]))
+    assert not repeated.allowed
+    assert repeated.reason_code == "order_already_requested"
+    ctx[4].execute.assert_called_once()
+    chain = await ctx[1].get_full_chain()
+    assert [row.outcome for row in chain] == ["ok", "refusal"]
+    assert json.loads(chain[0].metadata_json)["order_id"] == "order_unit"
+    assert await ctx[1].verify_chain()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_timeout_never_reposts_order(ctx) -> None:
+    ctx[4].execute.side_effect = TimeoutError("response lost")
+    result = await _run(ctx)
+    assert result.reason_code == "executor_failure"
+    assert (await _run(ctx)).reason_code == "order_already_requested"
+    ctx[4].execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [{}, None, {"id": "order_bad", "amount": 1}])
+async def test_invalid_provider_response_is_audited(ctx, response) -> None:
+    ctx[4].execute.return_value = response
+    result = await _run(ctx)
+    assert not result.allowed
+    assert result.reason_code == "executor_failure"
     assert (await ctx[1].get_full_chain())[0].outcome == "refusal"

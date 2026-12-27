@@ -161,7 +161,7 @@ def get_razorpay_client() -> object:
     key_id = settings.RAZORPAY_KEY_ID
     if not str(key_id).startswith("rzp_test_"):
         raise RuntimeError("Razorpay TEST MODE only")
-    import razorpay
+    import razorpay  # type: ignore[import-untyped]
 
     return razorpay.Client(auth=(key_id, settings.RAZORPAY_KEY_SECRET))
 

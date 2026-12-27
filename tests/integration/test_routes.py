@@ -64,7 +64,7 @@ async def api(tmp_path):
     firewall = PromptFirewall()
     policy = PolicyEngine(vault, catalog)
     executor = MagicMock()
-    executor.execute.return_value = {"id": "order_test_route", "amount": UNIT_PAISE}
+    executor.execute.return_value = {"id": "order_test_route", "amount": UNIT_PAISE, "currency": "INR"}
 
     private, public = generate_es256_keypair()
     await vault.register_agent("agent-route-1", public)

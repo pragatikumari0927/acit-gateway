@@ -14,7 +14,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.core import make_engine
-from src.db.models import AgentRow, DenylistRow, MandateRow
+from src.db.models import AgentRow, CheckoutRow, DenylistRow, MandateRow
 from src.models.mandate import Mandate
 from src.utils.crypto import verify_jwt
 
@@ -81,6 +81,40 @@ class Vault:
             if Mandate.model_validate_json(row.payload).authority() != mandate.authority():
                 raise VaultError("mandate_conflict")
             await session.commit()
+
+    async def reserve_order(self, mandate: Mandate, amount_paise: int) -> None:
+        """Claim a single order and recheck authorization in the same transaction."""
+        await self._ensure_schema_once()
+        async with AsyncSession(self.engine) as session:
+            result = await session.exec(insert(CheckoutRow).values(
+                mandate_id=mandate.mandate_id, amount_paise=amount_paise,
+            ).on_conflict_do_nothing())
+            if not result.rowcount:
+                raise VaultError("order_already_requested")
+            row = await session.get(MandateRow, mandate.mandate_id)
+            if (
+                row is None or row.revoked or datetime.now(UTC) >= mandate.expires_at
+                or await session.get(DenylistRow, mandate.agent_id) is not None
+                or Mandate.model_validate_json(row.payload).payment_status == "captured"
+            ):
+                raise VaultError("mandate_invalid")
+            await session.commit()
+
+    async def record_order(self, mandate_id: str, order_id: str) -> None:
+        """Remember the provider-generated order ID for payment webhooks."""
+        async with AsyncSession(self.engine) as session:
+            row = await session.get(CheckoutRow, mandate_id)
+            if not row or row.order_id is not None:
+                raise VaultError("order_not_pending")
+            row.order_id = order_id
+            await session.commit()
+
+    async def get_order(self, order_id: str) -> CheckoutRow | None:
+        """Find the checkout corresponding to this Razorpay order."""
+        await self._ensure_schema_once()
+        async with AsyncSession(self.engine) as session:
+            stmt = select(CheckoutRow).where(CheckoutRow.order_id == order_id)
+            return (await session.exec(stmt)).first()
 
     async def apply_payment_update(
         self,
@@ -149,12 +183,11 @@ class Vault:
             row = (await session.exec(stmt)).first()
         if not row:
             return False
-        if row.revoked:
-            return False
-        if row.denied:
+        expires_at, revoked, denied = row
+        if revoked or denied:
             return False
         try:
-            exp = datetime.fromisoformat(row.expires_at)
+            exp = datetime.fromisoformat(expires_at)
         except Exception:  # noqa: BLE001 - tolerate bad stored data
             return False
         return exp.tzinfo is not None and datetime.now(UTC) < exp
