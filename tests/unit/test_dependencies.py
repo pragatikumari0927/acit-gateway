@@ -24,3 +24,8 @@ def test_get_executor_uses_injected_client():
     chaos = ChaosInjector(enabled=False, failure_rate=0.0)
     executor = deps.get_executor(chaos=chaos, client=client)
     assert executor._client is client
+
+
+def test_test_mode_sdk_loads_without_network() -> None:
+    """The locked SDK must import and construct an Orders client."""
+    assert callable(deps.get_razorpay_client().order.create)

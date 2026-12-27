@@ -354,3 +354,16 @@ async def test_audit_export_documents_route_local_api_key_security(audit_api):
     operation = response.json()["paths"]["/v1/audit/export"]["get"]
 
     assert operation["security"] == [{"AuditAdminApiKey": []}]
+
+
+@pytest.mark.asyncio
+async def test_clean_startup_creates_sqlite_directory(tmp_path, monkeypatch) -> None:
+    """Run the actual lifespan before any route constructs a Vault."""
+    db = tmp_path / "empty" / "gateway.db"
+    monkeypatch.setattr(deps.settings, "DATABASE_URL", f"sqlite:///{db}")
+    deps.get_engine.cache_clear()
+    try:
+        async with app.router.lifespan_context(app):
+            assert db.is_file()
+    finally:
+        deps.get_engine.cache_clear()

@@ -13,6 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 def make_engine(db_path: str | Path) -> AsyncEngine:
     """Create an async engine for SQLite with WAL pragmas applied on every connection."""
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     url = f"sqlite+aiosqlite:///{db_path}"
     engine = create_async_engine(url, echo=False, future=True)
 

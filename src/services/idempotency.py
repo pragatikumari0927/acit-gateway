@@ -21,7 +21,6 @@ class IdempotencyStore:
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.engine = make_engine(self.db_path)
         self._schema_initialized = False
 
