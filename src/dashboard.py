@@ -11,56 +11,22 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 from src.demo import configure_offline, require, simulate_payment
 from src.models import Mandate, Proposal
+from src.offline import OfflineOrders, offline_client
 from src.utils.crypto import generate_es256_keypair, sign_checkout
 
 _ASSETS = Path(__file__).with_name("static")
 _RECOVERY = "demo-1006"
 
 
-class OfflineOrders:
-    """Simulate only the provider HTTP boundary. An accepted POST can lose its reply."""
-
-    def __init__(self) -> None:
-        self.orders: dict[str, dict[str, Any]] = {}
-        self.calls: list[str] = []
-
-    def send(self, request: Any, **kwargs: Any) -> httpx.Response:
-        """Reject unexpected SDK calls and keep all test data in this process."""
-        url = urlsplit(request.url)
-        require(url.netloc == "api.razorpay.com", "Unexpected SDK destination")
-        self.calls.append(request.method)
-        if request.method == "POST" and url.path == "/v1/orders":
-            body = json.loads(request.body)
-            receipt = body["receipt"]
-            require(receipt not in self.orders, "Duplicate Orders POST")
-            order = dict(body, id=f"order_{receipt}", entity="order", status="created")
-            self.orders[receipt] = order
-            if receipt == _RECOVERY:
-                raise TimeoutError("Simulated loss after provider acceptance")
-            return httpx.Response(200, json=order)
-        require(request.method == "GET", "Unexpected SDK method")
-        recovered = self.orders[_RECOVERY]
-        if url.path == "/v1/orders":
-            require(parse_qs(url.query).get("receipt") == [_RECOVERY], "Wrong receipt")
-            return httpx.Response(
-                200, json={"entity": "collection", "count": 1, "items": [recovered]}
-            )
-        require(url.path == f"/v1/orders/{recovered['id']}", "Wrong order ID")
-        return httpx.Response(200, json=recovered)
-
-
 async def run_scenarios(client: httpx.AsyncClient, provider: OfflineOrders) -> dict[str, Any]:
     """Drive six Mandates through the public API and return its full Audit export."""
     from src.config import settings
 
-    client.headers["X-API-Key"] = settings.API_KEY
     private, public = generate_es256_keypair()
     agent = "agent-demo"
     response = await client.post("/v1/agents", json={"agent_id": agent, "public_key_pem": public})
@@ -145,17 +111,9 @@ async def run_scenarios(client: httpx.AsyncClient, provider: OfflineOrders) -> d
 async def offline_export(directory: str) -> dict[str, Any]:
     """Start an isolated app and prohibit real SDK transport throughout its lifetime."""
     configure_offline(directory)
-    from src.main import app
-
-    provider = OfflineOrders()
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),  # type: ignore[arg-type]
-        base_url="http://offline",
-        trust_env=False,
-    ) as client:
-        with patch("requests.Session.send", side_effect=provider.send):
-            async with app.router.lifespan_context(app):
-                return await run_scenarios(client, provider)
+    provider = OfflineOrders(lost_receipt=_RECOVERY)
+    async with offline_client(Path(directory) / "demo.db", provider) as client:
+        return await run_scenarios(client, provider)
 
 
 def main() -> None:

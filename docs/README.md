@@ -6,6 +6,8 @@ After installing the wheel, run `python -m src.demo` in a fresh virtual environm
 
 Run `python -m src.dashboard` to generate an interactive transaction and Audit explorer at `build/acit-dashboard.html`. Open the file directly in a browser. This offline run uses a separate temporary database.
 
+Run `python -m src.benchmark --burst 64` to measure local checkout and race duplicate orders, recovery requests and payment notifications. The [benchmark guide](BENCHMARKS.md) explains how to read the results.
+
 The [repository guide](../README.md) covers the local API, Docker and the optional Razorpay test order. See the [API contract](SPEC.md), [component diagram](ARCHITECTURE.md), [glossary](CONTEXT.md), [project brief](PRD.md) and [design decisions](adr/).
 
 Use test credentials only. Order creation and payment confirmation are separate events.

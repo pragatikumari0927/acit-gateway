@@ -8,7 +8,7 @@ ACIT checks the signed cart against the Merchant’s Catalog and the User’s sp
 
 The Agent runs outside the gateway and keeps its private signing key. Deterministic Python checks the request. The gateway handles no card details or live funds.
 
-[Transaction explorer](#explore-the-audit-trail) · [Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
+[Transaction explorer](#explore-the-audit-trail) · [Benchmarks](#benchmark-checkout) · [Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
 
 ## Explore the audit trail
 
@@ -47,6 +47,18 @@ The first run downloads dependencies. The demo needs no Razorpay credentials or 
 | A signed capture notification, delivered twice | `applied`, then `already_processed` |
 
 The final line should read **Audit chain verified  5 events for this Mandate**. The duplicate notification adds no event.
+
+## Benchmark checkout
+
+What happens when 64 copies of the same signed cart arrive together? Run the network-free test with temporary keys and SQLite.
+
+```sh
+uv run --locked python -m src.benchmark --requests 100 --concurrency 1 8 32 --burst 64
+```
+
+The benchmark measures throughput and p50, p95 and p99 latency for refusals, successful checkouts and signed payment notifications. It also races duplicate requests, drops an order response after simulated acceptance and checks that recovery records the order once. Each scenario must produce one provider order, one payment update and a valid Audit chain.
+
+See the [measurements and methodology](docs/BENCHMARKS.md) or the [latest Docker runs](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml?query=branch%3Amain). Add `--json` for raw samples. The provider runs in memory, so these measurements exclude network and Razorpay latency.
 
 ## Failure scenarios
 
