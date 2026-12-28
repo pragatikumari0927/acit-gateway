@@ -60,6 +60,8 @@ The benchmark measures throughput and p50, p95 and p99 latency for refusals, suc
 
 The Docker test requires exactly **two provider reads for 64 simultaneous recovery requests** in one process. A receipt search finds the candidate and a fetch by order ID verifies it. SQLite writers queue before borrowing a connection. See the [checkout measurements](docs/BENCHMARKS.md#checkout-tail-latency) for latency with up to 64 workers and the tests that limit database work per request.
 
+[Performance CI](docs/BENCHMARKS.md#automated-regression-detection) compares each proposed merge with its base on the same runner. It flags repeated increases in p95 latency or drops in throughput across five paired runs. The job summary shows which workload slowed down, and the artifact includes raw timings for both revisions.
+
 See the [before-and-after measurements](docs/BENCHMARKS.md#sqlite-write-contention) or the [latest Docker runs](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml?query=branch%3Amain). Add `--json` for raw samples. The provider runs in memory, so these measurements exclude network and Razorpay latency.
 
 ## Watch a recovery in Grafana

@@ -94,3 +94,29 @@ Each scenario permits exactly one Orders POST. The two Mandates together produce
 The [test workflow](../.github/workflows/test.yml) runs the same workload in the application image with networking disabled, a read-only root and temporary storage on tmpfs. An unexpected result, missing sample, insufficient overlap, invalid payment state or incorrect Audit history fails the run. Shared runner speeds vary, so there is no fixed latency target.
 
 Open a [test run on main](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml?query=branch%3Amain) for the summary table. The `offline-benchmark` artifact contains `benchmark.json` for 14 days. The [CLI tests](../tests/integration/test_benchmark.py) recompute timings from raw samples, block network access and inject incorrect responses to check failure handling.
+
+## Automated regression detection
+
+The [performance workflow](../.github/workflows/performance.yml) compares the checked-out commit to its first parent on the same runner. For a pull request this compares GitHub’s proposed merge to the exact base commit. For a merge on `main` it compares the result with the previous tip. The job records both commit IDs and uses the candidate’s locked Python environment for both trees. It measures source changes under those dependencies. It cannot isolate the impact of a dependency upgrade.
+
+Each of five pairs runs both revisions serially in fresh interpreters. Odd pairs start with the base and even pairs start with the candidate. Each revision runs 100 requests per workload with 32 and 64 workers, then both 64-copy races. The [comparison script](../scripts/check_performance.py) blocks network connections in the benchmark processes, discards inherited credentials and checks the reported rates and percentiles against the samples.
+
+For each workload and worker count, either of these outcomes fails the check.
+
+- In at least four of five pairs, p95 rises by **at least 30% and at least 50 ms**.
+- In at least four of five pairs, throughput falls by **at least 20%**.
+
+The two counts are independent. One noisy pair cannot fail the check by itself. The absolute latency floor limits sensitivity to small delays and the repeated-pair rule limits sensitivity to runner load. These thresholds target substantial changes under contention. Small cumulative changes or delays at other worker counts can pass. Inspect the medians and both counts in the job summary. The `performance-comparison` artifact retains the ten JSON reports for 14 days.
+
+To repeat a comparison on Linux, run from the candidate root with a clean checkout. Replace `HEAD^1` with another baseline commit when needed.
+
+```bash
+set -eo pipefail
+work=$(mktemp -d)
+mkdir "$work/base"
+git archive HEAD^1 | tar -xf - -C "$work/base"
+TMPDIR=/dev/shm uv run --locked python scripts/check_performance.py \
+  --base "$work/base" --output "$work/results"
+```
+
+Exit code 0 means the comparison passed. Code 1 identifies a repeated regression. Code 2 means the comparison could not complete, for example because a benchmark failed, the report was inconsistent or the output directory already existed.
