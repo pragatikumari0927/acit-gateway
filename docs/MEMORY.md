@@ -105,3 +105,7 @@ An unused JSON-RPC field previously appeared as `null`, which made the presence 
 ## Checkout database work
 
 The original warm success path used six connection checkouts and 14 SQL statements. The Vault now joins related reads and binds the provider order with a conditional update. Integration tests cap this path at four checkouts and eight statements. Capture uses five statements, including the Audit write. The tests also exercise withdrawal between policy and reservation, stale attempts and independent engines competing to bind the same order. The [paired measurements](BENCHMARKS.md#checkout-tail-latency) use a five-connection pool for file-backed SQLite.
+
+## Performance comparisons
+
+The Docker benchmark checks outcomes and records timings. A separate [workflow](../.github/workflows/performance.yml) compares the candidate and its first parent on one runner. Five pairs alternate execution order. Each workload and worker count has independent p95 and throughput checks. [Tests](../tests/unit/test_performance.py) cover outliers, threshold boundaries, incomplete data and process isolation. See the [benchmark notes](BENCHMARKS.md#automated-regression-detection) for the decision rules and limitations.
