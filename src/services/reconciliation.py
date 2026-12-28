@@ -95,27 +95,28 @@ async def reconcile_order(
             raise LookupFailure("provider_unavailable") from None
         if expected_order_id is not None and expected_order_id != provider_id:
             raise LookupFailure("order_mismatch")
-        async with vault.bind_order(reservation, provider_id) as session:
-            if session is None:
-                return ReconciliationResult(
-                    mandate_id=mandate_id, status="already_recorded", order_id=provider_id
-                )
-            await audit.log_entry(
-                {
-                    "action": "checkout.reconcile",
-                    "outcome": "ok",
-                    "agent_id": mandate.agent_id,
-                    "mandate_id": mandate_id,
-                    "metadata_json": json.dumps(
-                        {
-                            "order_id": provider_id,
-                            "amount_paise": reservation.amount_paise,
-                            "currency": mandate.currency,
-                            "legacy": reservation.attempt_id is None,
-                        }
-                    ),
-                },
-                session=session,
+        bound = await vault.bind_and_audit(
+            reservation,
+            provider_id,
+            audit,
+            {
+                "action": "checkout.reconcile",
+                "outcome": "ok",
+                "agent_id": mandate.agent_id,
+                "mandate_id": mandate_id,
+                "metadata_json": json.dumps(
+                    {
+                        "order_id": provider_id,
+                        "amount_paise": reservation.amount_paise,
+                        "currency": mandate.currency,
+                        "legacy": reservation.attempt_id is None,
+                    }
+                ),
+            },
+        )
+        if not bound:
+            return ReconciliationResult(
+                mandate_id=mandate_id, status="already_recorded", order_id=provider_id
             )
     except (LookupFailure, VaultError) as exc:
         reason = exc.reason_code if isinstance(exc, VaultError) else str(exc)

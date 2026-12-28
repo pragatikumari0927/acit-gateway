@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Integer, literal_column
+from sqlalchemy.orm import Session
 from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import SchemaInitializer, make_engine, write_session
+from src.db.core import SchemaInitializer, make_engine, run_write
 from src.db.models import AuditRow
 
 GENESIS_HASH = "0" * 64
@@ -57,9 +58,9 @@ class AuditLogger:
         self.engine = engine or make_engine(self.db_path)
         self._schema = SchemaInitializer(self.engine)
 
-    async def _last_entry_hash(self, session: AsyncSession) -> str:
+    def _last_entry_hash(self, session: Session) -> str:
         stmt = select(AuditRow.entry_hash).order_by(_APPEND_ORDER.desc()).limit(1)
-        entry_hash = (await session.exec(stmt)).first()
+        entry_hash = session.scalar(stmt)
         return GENESIS_HASH if entry_hash is None else entry_hash
 
     async def log_entry(
@@ -70,17 +71,20 @@ class AuditLogger:
     ) -> str:
         """Append in the caller's existing SQLite transaction, or reserve the writer."""
         if session is not None:
-            return await self._append(session, entry)
+            return await session.run_sync(self.append_to, entry)
         await self._schema.ensure()
-        async with write_session(self.engine) as writer:
-            conn = await writer.connection()
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            return await self._append(writer, entry)
 
-    async def _append(self, session: AsyncSession, entry: dict[str, Any]) -> str:
+        def standalone(writer: Session) -> str:
+            writer.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            return self.append_to(writer, entry)
+
+        return await run_write(self.engine, standalone)
+
+    def append_to(self, session: Session, entry: dict[str, Any]) -> str:
+        """Append with the caller's existing SQLite transaction."""
         entry_id = entry.get("entry_id") or str(uuid.uuid4())
         timestamp = entry.get("timestamp") or datetime.now(UTC).isoformat()
-        previous_hash = await self._last_entry_hash(session)
+        previous_hash = self._last_entry_hash(session)
         record = {
             "entry_id": entry_id,
             "timestamp": timestamp,

@@ -616,13 +616,13 @@ def test_payment_and_event_roll_back_if_audit_cannot_append(
     store = isolated_webhook_services["store"]
     asyncio.run(_store_order(vault, _mandate()))
 
-    async def unavailable(*args, **kwargs):
+    def unavailable(*args, **kwargs):
         raise OSError("storage unavailable")
 
     client = TestClient(app, raise_server_exceptions=False)
     payload = _make_webhook_payload()
     with monkeypatch.context() as fault:
-        fault.setattr(audit, "log_entry", unavailable)
+        fault.setattr(audit, "append_to", unavailable)
         assert _post_signed(client, payload).status_code == 500
     assert not asyncio.run(store.seen("payment.captured:pay_test123"))
     assert asyncio.run(vault.get_mandate("order_test456")).payment_status is None

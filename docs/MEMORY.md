@@ -109,3 +109,7 @@ The original warm success path used six connection checkouts and 14 SQL statemen
 ## Performance comparisons
 
 The Docker benchmark checks outcomes and records timings. A separate [workflow](../.github/workflows/performance.yml) compares the candidate and its first parent on one runner. Five pairs alternate execution order. Each workload and worker count has independent p95 and throughput checks. [Tests](../tests/unit/test_performance.py) cover outliers, threshold boundaries, incomplete data and process isolation. See the [benchmark notes](BENCHMARKS.md#automated-regression-detection) for the decision rules and limitations.
+
+## SQLite transaction stalls
+
+[Transaction timings](BENCHMARKS.md#sqlite-transaction-stalls) showed a file-backed writer waiting for the request loop between statements with the database locked. The Gateway now runs reservation, binding, verified payment and standalone Audit transactions on one dedicated worker per file engine. It preserves the five-connection limit and the existing async session APIs. [Storage tests](../tests/integration/test_sqlite_writers.py) exercise a blocked event loop, busy provider threads, cancellation during an insert, pool disposal and reuse. The [payment tests](../tests/integration/test_webhooks.py) still require rollback of both the claim and payment when Audit fails.
