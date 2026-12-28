@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,18 @@ def _compute_entry_hash(entry: dict[str, Any]) -> str:
     return hashlib.sha256(
         (entry["previous_hash"] + _canonical_fields(entry)).encode("utf-8")
     ).hexdigest()
+
+
+def verify_audit_rows(rows: Iterable[AuditRow]) -> bool:
+    """Verify an ordered snapshot without opening or initializing the database."""
+    expected_prev = GENESIS_HASH
+    for row in rows:
+        if row.previous_hash != expected_prev:
+            return False
+        if _compute_entry_hash(row.model_dump()) != row.entry_hash:
+            return False
+        expected_prev = row.entry_hash
+    return True
 
 
 class AuditLogger:
@@ -105,14 +118,7 @@ class AuditLogger:
         """Verify exactly the snapshot returned to an exporter, or fetch one."""
         if rows is None:
             rows = await self.get_full_chain()
-        expected_prev = GENESIS_HASH
-        for row in rows:
-            if row.previous_hash != expected_prev:
-                return False
-            if _compute_entry_hash(row.model_dump()) != row.entry_hash:
-                return False
-            expected_prev = row.entry_hash
-        return True
+        return verify_audit_rows(rows)
 
     async def get_full_chain(self) -> list[AuditRow]:
         """Return the complete Audit chain, oldest first."""
