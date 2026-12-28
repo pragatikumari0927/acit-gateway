@@ -260,7 +260,8 @@ async def razorpay_webhook(
 
     try:
         payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except ValueError:
+        # Invalid UTF-8, malformed JSON and integers over Python's digit limit.
         return Response(
             content='{"status": "error", "reason": "malformed_json"}',
             media_type="application/json",

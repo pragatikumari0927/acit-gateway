@@ -25,6 +25,8 @@ from src.db.models import AgentRow, CheckoutAttemptRow, CheckoutRow, DenylistRow
 from src.models.mandate import Mandate
 from src.utils.crypto import verify_jwt
 
+_SQLITE_MAX_INTEGER = (1 << 63) - 1
+
 
 @dataclass(frozen=True)
 class Reservation:
@@ -194,18 +196,25 @@ class Vault:
         self,
         session: AsyncSession,
         order_id: str,
-        amount: int,
+        amount: object,
         currency: str,
         payment_status: str,
         payment_id: str,
     ) -> Mandate:
         """Apply a payment inside the SQLite transaction that claimed its event."""
+        # JSON floats and booleans can equal integers. SQLite binds signed 64-bit values.
+        if (
+            not isinstance(amount, int)
+            or isinstance(amount, bool)
+            or not 0 < amount <= _SQLITE_MAX_INTEGER
+        ):
+            raise VaultError("order_mismatch")
         stmt = select(CheckoutRow).where(CheckoutRow.order_id == order_id)
         order = (await session.exec(stmt)).first()
         if order is None:
             # A notification can beat bind_order(). An amount match is only
             # a reason to request redelivery, never authority to apply payment.
-            if isinstance(amount, int) and currency == "INR":
+            if currency == "INR":
                 pending = (
                     select(CheckoutRow.mandate_id)
                     .where(

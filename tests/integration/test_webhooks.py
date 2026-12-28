@@ -2,6 +2,7 @@
 """Integration tests for Razorpay webhook handler."""
 
 import json
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -389,14 +390,26 @@ def test_webhook_unknown_mandate_is_not_applied(isolated_webhook_services):
     assert body["reason"] == "mandate_not_found"
 
 
-def test_webhook_malformed_json_after_valid_signature(isolated_webhook_services):
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"event": "payment.captured",',
+        pytest.param(
+            '{"amount": ' + "9" * (sys.get_int_max_str_digits() + 1) + "}",
+            id="integer-exceeds-decoder-limit",
+            marks=pytest.mark.skipif(
+                not sys.get_int_max_str_digits(), reason="Python integer limit disabled"
+            ),
+        ),
+    ],
+)
+def test_webhook_malformed_json_after_valid_signature(isolated_webhook_services, raw: str) -> None:
     """Malformed JSON after a valid HMAC is 2xx error and does not mark."""
     import asyncio
 
     from src.main import app
 
     store = isolated_webhook_services["store"]
-    raw = '{"event": "payment.captured",'
     signature = _sign_payload(raw, "test_webhook_secret")
 
     client = TestClient(app)
@@ -615,3 +628,60 @@ def test_payment_and_event_roll_back_if_audit_cannot_append(
     assert asyncio.run(vault.get_mandate("order_test456")).payment_status is None
     assert _post_signed(client, payload).json()["status"] == "applied"
     assert [row.outcome for row in asyncio.run(audit.get_full_chain())] == ["captured"]
+
+
+@pytest.mark.parametrize(
+    "amount", [1000.0, "1000", True, None, -1, 0, 2**63, -(2**63) - 1]
+)
+def test_invalid_payment_amount_cannot_change_a_saved_order(
+    isolated_webhook_services, amount: object
+) -> None:
+    """JSON floats compare equal to integers in Python. Only integer paise may settle."""
+    import asyncio
+    from src.main import app
+
+    vault = isolated_webhook_services["vault"]
+    audit = isolated_webhook_services["audit"]
+    asyncio.run(_store_order(vault, _mandate()))
+    payload = _make_webhook_payload()
+    payload["payload"]["payment"]["entity"]["amount"] = amount
+    client = TestClient(app)
+    response = _post_signed(client, payload)
+    assert response.status_code == 200
+    assert response.json() == {"status": "not_applied", "reason": "order_mismatch"}
+    assert _post_signed(client, payload).json()["status"] == "already_processed"
+    saved = asyncio.run(vault.get_mandate("order_test456"))
+    assert saved.payment_status is None and saved.last_payment_id is None
+    assert asyncio.run(audit.get_full_chain()) == []
+    valid = _make_webhook_payload(payment_id="pay_valid")
+    assert _post_signed(client, valid).json()["status"] == "applied"
+    assert len(asyncio.run(audit.get_full_chain())) == 1
+
+
+@pytest.mark.parametrize(
+    ("amount", "reason"),
+    [
+        (2**63 - 1, "mandate_not_found"),
+        (2**63, "order_mismatch"),
+        (-(2**63) - 1, "order_mismatch"),
+        (1000.0, "order_mismatch"),
+    ],
+)
+def test_payment_amount_during_order_binding(
+    isolated_webhook_services, amount: object, reason: str
+) -> None:
+    """An invalid amount cannot be a pending-order match or overflow a SQLite bind."""
+    import asyncio
+    from src.main import app
+
+    vault = isolated_webhook_services["vault"]
+    mandate = _mandate()
+    asyncio.run(vault.store_mandate(mandate))
+    asyncio.run(vault.reserve_order(mandate, 1000))
+    payload = _make_webhook_payload()
+    payload["payload"]["payment"]["entity"]["amount"] = amount
+    response = _post_signed(TestClient(app, raise_server_exceptions=False), payload)
+    assert response.status_code == 200
+    assert response.json() == {"status": "not_applied", "reason": reason}
+    assert asyncio.run(vault.get_mandate(mandate.mandate_id)).payment_status is None
+    assert asyncio.run(isolated_webhook_services["audit"].get_full_chain()) == []
