@@ -161,6 +161,8 @@ Checkout returns `mandate_id`, `allowed`, `reason_code`, `violations` and `payme
 
 Invalid Merchant keys return 401, insufficient export privileges return 403, and invalid request schemas return 422. These are HTTP errors before checkout evaluation. Replacing approved bounds or exporting a failed audit chain returns 409.
 
+When SQLite reports `SQLITE_BUSY`, `SQLITE_LOCKED` or `SQLITE_FULL` during a request, the Gateway returns HTTP 503 with `{"detail":"storage_unavailable"}`. No SQL, bound parameters or retry interval are included. An order may already exist at the provider. After storage recovers, [reconcile the original Mandate](#order-reconciliation) before attempting checkout again. For a payment notification, redeliver the same signed event with the same event ID.
+
 A valid payment event that arrives before the order ID is stored may return HTTP 503 with `order_pending`. Its event ID remains available for redelivery. A saved order ID, exact amount and currency are required to apply a payment. A duplicate committed event returns `already_processed`.
 
 The payment amount must be a positive JSON integer in paise within SQLite's signed 64-bit range. A signed payment with a missing, fractional, floating-point or out-of-range amount returns `not_applied` with `order_mismatch`. If the decoder cannot read the JSON, including an integer beyond Python's digit limit, the Gateway returns `malformed_json` before claiming the event.
