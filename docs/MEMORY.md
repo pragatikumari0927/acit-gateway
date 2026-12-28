@@ -119,3 +119,7 @@ The Docker benchmark checks outcomes and records timings. A separate [workflow](
 The [recovery suite](../tests/integration/test_crash_recovery.py) kills a spawned Gateway at explicit write, commit and provider boundaries. The parent retains simulated orders and reopens the same SQLite file. A committed reservation blocks another dispatch even when a receipt search finds nothing. A captured payment, its event claim and its Audit entry survive together or roll back together.
 
 Real writer contention and a full database previously produced a generic HTTP 500. The API now recognizes busy, locked and full SQLite result codes and returns [a storage-specific 503](SPEC.md#results). Unrelated SQL errors still surface. [Recovery guidance](TROUBLESHOOTING.md#process-exit-or-storage-failure) separates order reconciliation from event redelivery.
+
+## SQLite backup and disaster recovery
+
+The [operator commands](RECOVERY.md) take online backups and restore them to new paths using separately retained SHA-256 receipts. The [storage suite](../tests/integration/test_backup.py) checks committed WAL data, competing restores, stale sidecars, schema damage, foreign keys and altered Audit rows. The [offline drill](../src/recovery_drill.py) removes the live directory and verifies both payment redelivery and pending order recovery. Snapshot age limits the recovered state. Post-snapshot activity needs independent reconciliation before checkout resumes.

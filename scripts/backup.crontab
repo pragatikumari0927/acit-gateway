@@ -1,0 +1,7 @@
+# Example for the Gateway service user's crontab. Adapt all four absolute paths.
+# Keep receipts on separate storage. A failed or missed job needs an operator alert.
+GATEWAY=/opt/acit-gateway
+DATABASE=/opt/acit-gateway/data/acit.db
+SNAPSHOTS=/mnt/acit-backups
+RECEIPTS=/var/lib/acit-receipts
+0 * * * * umask 077 && cd "$GATEWAY" && /usr/bin/flock -n "$RECEIPTS/backup.lock" .venv/bin/python -m src.backup create "$DATABASE" "$SNAPSHOTS" >> "$RECEIPTS/receipts.jsonl"

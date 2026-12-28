@@ -36,6 +36,8 @@ An interrupted request or HTTP 503 with `storage_unavailable` leaves the caller 
 3. For an interrupted payment notification, redeliver the same signed event after the mapping is available. An uncommitted claim rolls back with the payment and Audit entry. A committed claim returns `already_processed`.
 4. Check the stored payment status and the verified [Audit export](SPEC.md#5-http-contract). A successful reconciliation establishes the order ID only. It cannot confirm payment.
 
+If the database or volume is lost, [restore a verified snapshot in isolation](RECOVERY.md#restore-in-isolation). Keep checkout blocked until all newer reservations, payments and revocations have been accounted for.
+
 ## Payment notifications
 
 Order creation leaves a payment pending. The server needs a signed test event for that order. The offline demo uses its own temporary database.

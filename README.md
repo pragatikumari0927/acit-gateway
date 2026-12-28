@@ -64,6 +64,16 @@ The Docker test requires exactly **two provider reads for 64 simultaneous recove
 
 See the [before-and-after measurements](docs/BENCHMARKS.md#sqlite-write-contention) or the [latest Docker runs](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml?query=branch%3Amain). Add `--json` for raw samples. The provider runs in memory, so these measurements exclude network and Razorpay latency.
 
+## Rehearse database recovery
+
+The [disaster recovery drill](docs/RECOVERY.md) backs up two signed purchases, removes the temporary live database and restores to a fresh file. It checks that a duplicate capture stays ignored and a lost order response can be reconciled without a second order. No Razorpay credentials are needed.
+
+```sh
+uv run --locked python -m src.recovery_drill
+```
+
+The JSON result includes backup, restore and end-to-end recovery times. See [scheduled backups](docs/RECOVERY.md#create-and-schedule-backups) and [the restore procedure](docs/RECOVERY.md#restore-in-isolation) before using an existing database.
+
 ## Watch a recovery in Grafana
 
 A refused checkout and a successful order can both return HTTP 200. Watch the decisions alongside HTTP status, request latency and payment retries in a local stack. Docker Compose runs signed scenarios against a simulated Razorpay adapter. No keys or `.env` file are needed.

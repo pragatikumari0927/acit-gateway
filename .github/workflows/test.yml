@@ -41,6 +41,19 @@ jobs:
           docker cp "$container:/tmp/acit-dashboard.html" "$RUNNER_TEMP/acit-dashboard.html"
       - name: Check the dashboard offline in Chrome
         run: uv run --no-project --python 3.13 --with playwright==1.56.0 python tests/browser/dashboard.py "$RUNNER_TEMP/acit-dashboard.html"
+      - name: Restore a verified backup and replay payments offline in Docker
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          image=$(docker compose --env-file .env.example images -q app)
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            "$image" python -B -m src.recovery_drill | tee "$RUNNER_TEMP/recovery.json"
+          jq -er '
+            select(.chain_ok and .corruption_rejected and .snapshot_events == 3
+              and .final_events == 6 and .provider_posts == 2 and .provider_gets == 2)
+            | "Recovery drill passed. Backup \(.backup_ms) ms, restore \(.restore_ms) ms, full recovery \(.recovery_ms) ms."
+          ' "$RUNNER_TEMP/recovery.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Benchmark checkout and race 64 copies offline in Docker
         timeout-minutes: 5
         shell: bash

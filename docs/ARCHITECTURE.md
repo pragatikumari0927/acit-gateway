@@ -75,6 +75,8 @@ A standalone append takes the SQLite write lock before reading the tail. A webho
 
 Verified reads check the same snapshot they return. A broken link or changed field returns HTTP 409. This is a tamper-evident local log. With no external checkpoint it cannot prove that a tail was never removed or the entire database replaced.
 
+The [backup CLI](RECOVERY.md) pins a SQLite read snapshot while copying committed pages, including the WAL. It changes journal mode only on the copy. Both backup and restore validate private staging files before linking them into place. They share the Audit verifier with the HTTP export and inspect the schema before startup can recreate missing tables. A restore always uses a fresh path. Traffic stays under operator control because newer reservations and revocations can be absent from an older snapshot.
+
 ## Offline transaction explorer
 
 The [dashboard command](../src/dashboard.py) starts an isolated FastAPI app with temporary credentials and SQLite. It submits signed Proposals, intercepts the installed SDK at its HTTP transport, simulates payment notifications and reads the full verified Audit export. The command removes the temporary database and embeds the export in a standalone HTML file. There is no dashboard route on the Gateway.

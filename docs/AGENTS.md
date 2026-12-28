@@ -19,6 +19,7 @@ Run `uv run --locked python -m src.demo` for a credential-free example. It uses 
 | Verified payment events and redelivery | [Webhook handler](../src/main.py) and [application](../src/services/webhook_apply.py) | [Webhook tests](../tests/integration/test_webhooks.py) |
 | SHA-256 chain and verified export | [Audit](../src/services/audit.py) | [Audit tests](../tests/unit/test_audit.py) |
 | SQLite writer scheduling and startup | [Database helpers](../src/db/core.py) | [Concurrent storage tests](../tests/integration/test_sqlite_writers.py) |
+| SQLite backup, restore and loss of the live volume | [Backup CLI](../src/backup.py) and [recovery drill](../src/recovery_drill.py) | [Storage tests](../tests/integration/test_backup.py) and [operator guide](RECOVERY.md) |
 | Offline transaction explorer | [Generator](../src/dashboard.py) and [viewer](../src/static/dashboard.js) | [Snapshot](../tests/integration/test_dashboard.py) and [browser](../tests/browser/dashboard.py) |
 | Offline performance and concurrency | [Benchmark](../src/benchmark.py) and [SDK simulator](../src/offline.py) | [CLI tests](../tests/integration/test_benchmark.py), [Docker workload](BENCHMARKS.md) and [paired comparison](../scripts/check_performance.py) |
 | HTTP metrics, structured logs and tracing | [Instrumentation](../src/observability.py) and [local stack](OBSERVABILITY.md) | [HTTP tests](../tests/integration/test_observability.py) and [Compose smoke test](../tests/browser/observability.py) |
