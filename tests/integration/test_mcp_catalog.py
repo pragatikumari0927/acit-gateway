@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 SRC_DIR = Path(__file__).resolve().parents[2] / "src"
@@ -37,8 +38,36 @@ def _call_tool(client: TestClient, arguments: object) -> dict:
 
 
 def _tool_items(body: dict) -> list[dict]:
-    assert body.get("error") is None
+    assert "error" not in body
     return json.loads(body["result"]["content"][0]["text"])
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "request_id", "error_code"),
+    [
+        ("initialize", {}, "init", None),
+        ("tools/list", {}, 0, None),
+        ("tools/call", {"name": "unknown"}, "bad-tool", -32601),
+        ("unknown", {}, 42, -32601),
+    ],
+)
+def test_mcp_reply_has_one_payload_and_preserves_id(
+    method: str, params: dict, request_id: str | int, error_code: int | None
+) -> None:
+    """Clients distinguish result and error by member presence, even for a zero ID."""
+    response = _mcp_client().post(
+        "/",
+        json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["jsonrpc"] == "2.0" and body["id"] == request_id
+    if error_code is None:
+        assert set(body) == {"jsonrpc", "id", "result"}
+        assert isinstance(body["result"], dict)
+    else:
+        assert set(body) == {"jsonrpc", "id", "error"}
+        assert body["error"]["code"] == error_code
 
 
 def test_mcp_catalog_matches_v1_catalog_route():
@@ -80,7 +109,7 @@ def test_mcp_catalog_unknown_merchant_is_jsonrpc_error():
     """An unknown merchant is a coded error, never placeholder items."""
     body = _call_tool(_mcp_client(), {"merchant_id": "m_nope"})
 
-    assert body["result"] is None
+    assert "result" not in body
     assert body["error"]["code"] == -32602
     assert body["error"]["message"] == "merchant_not_found"
 
@@ -89,7 +118,7 @@ def test_mcp_catalog_missing_merchant_id_is_jsonrpc_error():
     """merchant_id is required; omitting it is invalid params."""
     body = _call_tool(_mcp_client(), {})
 
-    assert body["result"] is None
+    assert "result" not in body
     assert body["error"]["code"] == -32602
     assert body["error"]["message"] == "merchant_id is required"
 
@@ -100,7 +129,7 @@ def test_mcp_catalog_rejects_malformed_arguments():
 
     for arguments in ([], {"merchant_id": 5}, {"merchant_id": ""}):
         body = _call_tool(client, arguments)
-        assert body["result"] is None
+        assert "result" not in body
         assert body["error"]["code"] == -32602
         assert body["error"]["message"] == "merchant_id is required"
 

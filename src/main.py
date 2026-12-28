@@ -88,8 +88,18 @@ class MCPResponse(BaseModel):
 
     jsonrpc: str = "2.0"
     id: int | str | None = None
-    result: dict[str, Any] | None = None
-    error: dict[str, Any] | None = None
+
+
+class MCPResult(MCPResponse):
+    """Successful Catalog reply."""
+
+    result: dict[str, Any]
+
+
+class MCPError(MCPResponse):
+    """Failed Catalog reply."""
+
+    error: dict[str, Any]
 
 
 # --- MCP Tools ---
@@ -117,10 +127,10 @@ def create_mcp_app() -> FastAPI:
     async def mcp_endpoint(
         request: MCPRequest,
         catalog: CatalogService = Depends(get_catalog),
-    ) -> MCPResponse:
+    ) -> MCPResult | MCPError:
         """Handle MCP JSON-RPC requests."""
         if request.method == "initialize":
-            return MCPResponse(
+            return MCPResult(
                 id=request.id,
                 result={
                     "protocolVersion": "2024-11-05",
@@ -130,7 +140,7 @@ def create_mcp_app() -> FastAPI:
             )
 
         if request.method == "tools/list":
-            return MCPResponse(
+            return MCPResult(
                 id=request.id,
                 result={
                     "tools": [
@@ -160,28 +170,28 @@ def create_mcp_app() -> FastAPI:
                 try:
                     tool_args = ListCatalogItemsArgs.model_validate(args)
                 except ValidationError:
-                    return MCPResponse(
+                    return MCPError(
                         id=request.id,
                         error={"code": -32602, "message": "merchant_id is required"},
                     )
                 try:
                     items = mcp_list_catalog_items(catalog, tool_args.merchant_id)
                 except KeyError:
-                    return MCPResponse(
+                    return MCPError(
                         id=request.id,
                         error={"code": -32602, "message": "merchant_not_found"},
                     )
-                return MCPResponse(
+                return MCPResult(
                     id=request.id,
                     result={"content": [{"type": "text", "text": json.dumps(items)}]},
                 )
 
-            return MCPResponse(
+            return MCPError(
                 id=request.id,
                 error={"code": -32601, "message": f"Unknown tool: {tool_name}"},
             )
 
-        return MCPResponse(
+        return MCPError(
             id=request.id,
             error={"code": -32601, "message": f"Method not found: {request.method}"},
         )
