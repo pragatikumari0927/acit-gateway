@@ -97,3 +97,7 @@ A signed payment with a floating-point amount could match integer paise on a sav
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.
+
+## MCP Catalog replies
+
+An unused JSON-RPC field previously appeared as `null`, which made the presence of `error` ambiguous. Separate response models and [Catalog tests](../tests/integration/test_mcp_catalog.py) keep success and error fields mutually exclusive and preserve request IDs.

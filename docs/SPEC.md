@@ -155,6 +155,8 @@ Each HTTP response except a metrics scrape carries a new `X-Request-ID`, the W3C
 
 ### Results
 
+With `MCP_ENABLED=true`, Merchant-authenticated JSON-RPC requests to `/mcp/` support `initialize`, `tools/list` and `tools/call` for `list_catalog_items`. Replies echo the request ID and include exactly one of `result` or `error`. The Catalog tool takes a `merchant_id` and returns the same items as `GET /v1/catalog`.
+
 Checkout returns `mandate_id`, `allowed`, `reason_code`, `violations` and `payment`. On success `payment.id` is the Razorpay **order** ID. The later webhook records the payment ID. Domain Refusals return HTTP 200 with `allowed: false`. Invalid Agent credentials return 401 and an audited `invalid_signature` result.
 
 Invalid Merchant keys return 401, insufficient export privileges return 403, and invalid request schemas return 422. These are HTTP errors before checkout evaluation. Replacing approved bounds or exporting a failed audit chain returns 409.
