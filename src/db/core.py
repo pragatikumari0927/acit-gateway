@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from pathlib import Path
-from typing import Any
+from threading import Event
+from typing import Any, TypeVar
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import event, inspect
+from sqlalchemy import Engine, create_engine, event, inspect
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -19,6 +23,34 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 # All services backed by the same async engine compete for one SQLite writer.
 # A weak key lets temporary databases and disposed app lifespans go away.
 _writers: WeakKeyDictionary[AsyncEngine, asyncio.Lock] = WeakKeyDictionary()
+
+
+_T = TypeVar("_T")
+
+
+class _FileWriter:
+    """One lazy worker per file engine, independent of the SDK's thread pool."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self.db = create_engine(engine.url.set(drivername="sqlite"), pool_size=1, max_overflow=0)
+        self.worker: ThreadPoolExecutor | None = None
+        event.listen(self.db, "connect", _set_sqlite_pragma)
+        event.listen(engine.sync_engine, "engine_disposed", self.dispose)
+
+    def submit(self, work: Callable[[], _T]) -> asyncio.Future[_T]:
+        if self.worker is None:
+            self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="acit-sqlite")
+        loop = asyncio.get_running_loop()
+        return loop.run_in_executor(self.worker, copy_context().run, work)
+
+    def dispose(self, _: Engine) -> None:
+        self.db.dispose()
+        if self.worker is not None:
+            self.worker.shutdown(wait=False)
+            self.worker = None
+
+
+_file_writers: WeakKeyDictionary[AsyncEngine, _FileWriter] = WeakKeyDictionary()
 
 
 def _writer_lock(engine: AsyncEngine) -> asyncio.Lock:
@@ -31,6 +63,47 @@ async def write_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
     """Hold the writer slot through commit or rollback. Nested writes reuse this session."""
     async with _writer_lock(engine), AsyncSession(engine) as session, session.begin():
         yield session
+
+
+async def run_write(engine: AsyncEngine, operation: Callable[[Session], _T]) -> _T:
+    """Run a complete SQLite transaction, including commit, on one worker."""
+    async with _writer_lock(engine):
+        writer = _file_writers.get(engine)
+        if writer is None:
+            # An in-memory database belongs to the existing connection. Also
+            # respect externally supplied engines and their connection setup.
+            async with AsyncSession(engine) as session, session.begin():
+                return await session.run_sync(operation)
+
+        cancelled = Event()
+
+        def run_transaction() -> _T:
+            with Session(writer.db) as session, session.begin():
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                result = operation(session)
+                # Flush before the last cancellation check. The final INSERT
+                # can block too. Once COMMIT starts its result is authoritative.
+                if session.in_transaction():
+                    session.flush()
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                return result
+
+        # Cancellation cannot interrupt a running SQLite call. Keep the slot
+        # until the worker has committed or rolled back and returned its connection.
+        task = writer.submit(run_transaction)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled.set()
+            finished = asyncio.gather(task, return_exceptions=True)
+            while not finished.done():
+                try:
+                    await asyncio.shield(finished)
+                except asyncio.CancelledError:
+                    continue
+            raise
 
 
 class SchemaInitializer:
@@ -84,20 +157,22 @@ def make_engine(db_path: str | Path) -> AsyncEngine:
             url, poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0
         )
     else:
-        # Each aiosqlite connection starts a worker thread. Reuse the five
-        # pooled connections instead of opening overflow workers for each burst.
-        engine = create_async_engine(url, pool_size=5, max_overflow=0)
+        # Keep the five-connection budget. A single synchronous connection
+        # serves complete transactions without yielding between statements.
+        engine = create_async_engine(url, pool_size=4, max_overflow=0)
+        _file_writers[engine] = _FileWriter(engine)
 
-    @event.listens_for(engine.sync_engine, "connect")
-    def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
-        cur = dbapi_connection.cursor()
-        cur.execute("PRAGMA journal_mode=WAL")
-        cur.execute("PRAGMA synchronous=NORMAL")
-        cur.execute("PRAGMA busy_timeout=30000")
-        cur.execute("PRAGMA foreign_keys=ON")
-        cur.close()
-
+    event.listen(engine.sync_engine, "connect", _set_sqlite_pragma)
     return engine
+
+
+def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
+    cur = dbapi_connection.cursor()
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA synchronous=NORMAL")
+    cur.execute("PRAGMA busy_timeout=30000")
+    cur.execute("PRAGMA foreign_keys=ON")
+    cur.close()
 
 
 async def get_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:

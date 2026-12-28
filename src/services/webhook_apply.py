@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 from src.services.audit import AuditLogger
 from src.services.idempotency import IdempotencyStore
 from src.services.vault import Vault, VaultError
@@ -41,9 +43,8 @@ async def apply_verified_event(
     event_id: str,
 ) -> dict[str, str]:
     """Only update the Mandate whose recorded order matches the payment."""
-    async with store.claim(event_id) as session:
-        if session is None:
-            return {"status": "already_processed"}
+
+    def apply(session: Session) -> dict[str, str]:
         event = payload.get("event")
         if not isinstance(event, str) or event not in _STATUSES:
             return {"status": "not_applied", "reason": "unknown_event"}
@@ -57,7 +58,7 @@ async def apply_verified_event(
             return {"status": "not_applied", "reason": "order_mismatch"}
         status = _STATUSES[event]
         try:
-            mandate = await vault.apply_payment_update(
+            mandate = vault.apply_payment_in(
                 session,
                 order_id,
                 entity.get("amount", 0),
@@ -67,11 +68,12 @@ async def apply_verified_event(
             )
         except VaultError as exc:
             if exc.reason_code == "order_pending":
-                await session.rollback()
+                session.rollback()
                 return {"status": "retry", "reason": exc.reason_code}
             return {"status": "not_applied", "reason": exc.reason_code}
 
-        await audit.log_entry(
+        audit.append_to(
+            session,
             {
                 "action": "webhook.apply",
                 "outcome": status,
@@ -87,6 +89,8 @@ async def apply_verified_event(
                     separators=(",", ":"),
                 ),
             },
-            session=session,
         )
         return {"status": "applied"}
+
+    result = await store.apply_once(event_id, apply)
+    return result if result is not None else {"status": "already_processed"}

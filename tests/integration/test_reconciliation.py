@@ -321,11 +321,11 @@ async def test_reconciliation_rolls_back_with_audit(gateway, monkeypatch):
     client, submit, _ = gateway
     assert await submit() == "executor_failure"
 
-    async def unavailable(*args, **kwargs):
+    def unavailable(*args, **kwargs):
         raise RuntimeError("audit unavailable")
 
     with monkeypatch.context() as patch:
-        patch.setattr(deps.get_audit(), "log_entry", unavailable)
+        patch.setattr(deps.get_audit(), "append_to", unavailable)
         with pytest.raises(RuntimeError, match="audit unavailable"):
             await client.post(PATH)
     assert (await client.post(PATH)).json()["status"] == "reconciled"
@@ -435,6 +435,8 @@ async def test_signed_requests_bound_database_work(
 ) -> None:
     """Count work on the shared engine after startup, independent of runner speed."""
     from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.pool import Pool
     from src.demo import simulate_payment
 
     client, submit, remote = gateway
@@ -444,34 +446,38 @@ async def test_signed_requests_bound_database_work(
         assert await submit() is None
         await deps.get_idempotency().seen("warm")
         monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test_offline")
-    engine = deps.get_engine().sync_engine
+    loop_thread = threading.get_ident()
+    writers: list[int] = []
     checkouts = statements = 0
 
     def borrow(*args: object) -> None:
         nonlocal checkouts
         checkouts += 1
 
-    def execute(*args: object) -> None:
+    def execute(connection, cursor, statement, *args: object) -> None:
         nonlocal statements
         statements += 1
+        if statement.startswith(("INSERT", "UPDATE", "BEGIN IMMEDIATE")):
+            writers.append(threading.get_ident())
 
-    event.listen(engine, "checkout", borrow)
-    event.listen(engine, "before_cursor_execute", execute)
+    event.listen(Pool, "checkout", borrow)
+    event.listen(Engine, "before_cursor_execute", execute)
     try:
         if operation == "checkout":
             assert await submit() is None
         else:
             assert await simulate_payment(client, "order_recovered", 19900, "captured") == "applied"
     finally:
-        event.remove(engine, "checkout", borrow)
-        event.remove(engine, "before_cursor_execute", execute)
+        event.remove(Pool, "checkout", borrow)
+        event.remove(Engine, "before_cursor_execute", execute)
 
     assert remote["calls"] == [("POST", "/v1/orders")]
     assert await deps.get_audit().verify_chain()
     # Identity and policy each read once. Reservation and binding each write
     # in a separate transaction. Capture claims, updates and audits together.
-    assert checkouts <= borrows, (checkouts, statements)
-    assert statements <= budget
+    assert 0 < checkouts <= borrows, (checkouts, statements)
+    assert 0 < statements <= budget
+    assert writers and loop_thread not in writers
 
 
 @pytest.mark.parametrize("withdraw", ["revoke", "deny"])
@@ -534,14 +540,12 @@ async def test_independent_engines_bind_and_append_only_once(gateway) -> None:
 
     async def bind(writer: Vault) -> bool:
         await barrier.wait()
-        async with writer.bind_order(claim, "order_race") as session:
-            if session is None:
-                return False
-            await audit.log_entry(
-                {"action": "checkout.reconcile", "outcome": "ok", "mandate_id": "m-recovery"},
-                session=session,
-            )
-            return True
+        return await writer.bind_and_audit(
+            claim,
+            "order_race",
+            audit,
+            {"action": "checkout.reconcile", "outcome": "ok", "mandate_id": "m-recovery"},
+        )
 
     try:
         assert sorted(await asyncio.gather(bind(vault), bind(other))) == [False, True]
@@ -564,3 +568,23 @@ async def test_missing_agent_key_does_not_authorize_stored_bounds(gateway) -> No
         await vault.authenticate_checkout("orphan", orphan, "no-key")
     with pytest.raises(VaultError, match="mandate_invalid"):
         await vault.authenticate_checkout("orphan", original, "no-key")
+
+
+async def test_async_claim_still_composes_payment_and_audit(gateway) -> None:
+    """Callers that already hold an async claim keep a single transaction."""
+    vault = deps.get_vault()
+    audit = deps.get_audit()
+    store = deps.get_idempotency()
+    mandate = await vault.get_mandate("m-recovery")
+    await vault.reserve_order(mandate, 19900)
+    await vault.record_order("m-recovery", "order_legacy")
+    async with store.claim("evt_legacy") as session:
+        assert session is not None
+        await vault.apply_payment_update(
+            session, "order_legacy", 19900, "INR", "captured", "pay_legacy"
+        )
+        await audit.log_entry({"action": "webhook.apply", "outcome": "captured"}, session=session)
+        await session.rollback()
+    assert not await store.seen("evt_legacy")
+    assert (await vault.get_mandate("m-recovery")).payment_status is None
+    assert await audit.get_full_chain() == []

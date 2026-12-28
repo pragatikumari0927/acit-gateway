@@ -1,6 +1,6 @@
 """Mandate Vault (C3): identity, storage, TTL/revocation/denylist.
 
-SQLModel + aiosqlite-backed. db_path injected. Public methods per spec — all async.
+SQLModel and SQLite. Async services can share a transaction via the injected session.
 """
 
 from __future__ import annotations
@@ -18,11 +18,13 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.orm import Session
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import SchemaInitializer, make_engine, write_session
+from src.db.core import SchemaInitializer, make_engine, run_write, write_session
 from src.db.models import AgentRow, CheckoutAttemptRow, CheckoutRow, DenylistRow, MandateRow
 from src.models.mandate import Mandate
+from src.services.audit import AuditLogger
 from src.utils.crypto import verify_jwt
 
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
@@ -101,8 +103,9 @@ class Vault:
     async def reserve_order(self, mandate: Mandate, amount_paise: int) -> Reservation:
         """Claim a single order and recheck authorization in the same transaction."""
         await self._schema.ensure()
-        async with write_session(self.engine) as session:
-            result = await session.exec(
+
+        def reserve(session: Session) -> Reservation:
+            result = session.connection().execute(
                 insert(CheckoutRow)
                 .values(
                     mandate_id=mandate.mandate_id,
@@ -114,7 +117,7 @@ class Vault:
                 raise VaultError("order_already_requested")
             # Recheck after the insert acquired the SQLite writer. Policy may
             # have run before a concurrent revocation or denylist change.
-            current = await self._active_mandate(session, mandate.mandate_id)
+            current = self._active_mandate(session, mandate.mandate_id)
             if (
                 current is None
                 or current.authority() != mandate.authority()
@@ -124,6 +127,8 @@ class Vault:
             attempt_id = token_hex(16)
             session.add(CheckoutAttemptRow(mandate_id=mandate.mandate_id, attempt_id=attempt_id))
             return Reservation(mandate.mandate_id, amount_paise, attempt_id)
+
+        return await run_write(self.engine, reserve)
 
     async def release_unsent_order(self, mandate_id: str) -> None:
         """Release a reservation only after a confirmed pre-dispatch failure."""
@@ -139,15 +144,15 @@ class Vault:
         """Read one snapshot before any network call. Older reservations lack a marker."""
         await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
-            return await self._reservation(session, mandate_id)
+            return await session.run_sync(self._reservation, mandate_id)
 
-    async def _reservation(self, session: AsyncSession, mandate_id: str) -> Reservation | None:
+    def _reservation(self, session: Session, mandate_id: str) -> Reservation | None:
         stmt = (
             select(CheckoutRow, CheckoutAttemptRow)
             .outerjoin(CheckoutAttemptRow)
             .where(CheckoutRow.mandate_id == mandate_id)
         )
-        result = (await session.exec(stmt)).first()
+        result = session.execute(stmt).first()
         if result is None:
             return None
         row, attempt = result
@@ -165,43 +170,59 @@ class Vault:
         replaced reservation fails closed, including after a slow network read.
         """
         async with write_session(self.engine) as session:
-            # The UPDATE itself takes the SQLite writer lock. A NULL marker
-            # matches only a legacy reservation without an attempt row.
-            marker = (
-                select(CheckoutAttemptRow.attempt_id)
-                .where(CheckoutAttemptRow.mandate_id == expected.mandate_id)
-                .scalar_subquery()
-            )
-            bind = (
-                update(CheckoutRow)
-                .where(
-                    col(CheckoutRow.mandate_id) == expected.mandate_id,
-                    col(CheckoutRow.amount_paise) == expected.amount_paise,
-                    col(CheckoutRow.order_id).is_(None),
-                    marker == expected.attempt_id,
-                )
-                .values(order_id=order_id)
-            )
-            conn = await session.connection()
-            try:
-                result = await conn.execute(bind)
-            except IntegrityError as exc:
-                raise VaultError("order_conflict") from exc
-            if result.rowcount == 1:
-                yield session
-                return
+            bound = await session.run_sync(self._bind, expected, order_id)
+            yield session if bound else None
 
-            # Diagnose only a failed match, under the same transaction.
-            current = await self._reservation(session, expected.mandate_id)
-            if (
-                current is None
-                or current.amount_paise != expected.amount_paise
-                or current.attempt_id != expected.attempt_id
-            ):
-                raise VaultError("reservation_changed")
-            if current.order_id != order_id:
-                raise VaultError("order_conflict")
-            yield None
+    async def bind_and_audit(
+        self, expected: Reservation, order_id: str, audit: AuditLogger, entry: dict[str, Any]
+    ) -> bool:
+        """Commit the provider ID and Audit together, including during recovery."""
+
+        def record(session: Session) -> bool:
+            if not self._bind(session, expected, order_id):
+                return False
+            audit.append_to(session, entry)
+            return True
+
+        return await run_write(self.engine, record)
+
+    def _bind(self, session: Session, expected: Reservation, order_id: str) -> bool:
+        # The UPDATE itself takes the SQLite writer lock. A NULL marker
+        # matches only a legacy reservation without an attempt row.
+        marker = (
+            select(CheckoutAttemptRow.attempt_id)
+            .where(CheckoutAttemptRow.mandate_id == expected.mandate_id)
+            .scalar_subquery()
+        )
+        bind = (
+            update(CheckoutRow)
+            .where(
+                col(CheckoutRow.mandate_id) == expected.mandate_id,
+                col(CheckoutRow.amount_paise) == expected.amount_paise,
+                col(CheckoutRow.order_id).is_(None),
+                marker == expected.attempt_id,
+            )
+            .values(order_id=order_id)
+        )
+        conn = session.connection()
+        try:
+            result = conn.execute(bind)
+        except IntegrityError as exc:
+            raise VaultError("order_conflict") from exc
+        if result.rowcount == 1:
+            return True
+
+        # Diagnose only a failed match, under the same transaction.
+        current = self._reservation(session, expected.mandate_id)
+        if (
+            current is None
+            or current.amount_paise != expected.amount_paise
+            or current.attempt_id != expected.attempt_id
+        ):
+            raise VaultError("reservation_changed")
+        if current.order_id != order_id:
+            raise VaultError("order_conflict")
+        return False
 
     async def record_order(self, mandate_id: str, order_id: str) -> None:
         """Import a known mapping for existing callers that seed test data."""
@@ -214,6 +235,20 @@ class Vault:
     async def apply_payment_update(
         self,
         session: AsyncSession,
+        order_id: str,
+        amount: object,
+        currency: str,
+        payment_status: str,
+        payment_id: str,
+    ) -> Mandate:
+        """Support callers that already hold an async event claim."""
+        return await session.run_sync(
+            self.apply_payment_in, order_id, amount, currency, payment_status, payment_id
+        )
+
+    def apply_payment_in(
+        self,
+        session: Session,
         order_id: str,
         amount: object,
         currency: str,
@@ -233,7 +268,7 @@ class Vault:
             .outerjoin(MandateRow, col(CheckoutRow.mandate_id) == MandateRow.mandate_id)
             .where(CheckoutRow.order_id == order_id)
         )
-        order = (await session.exec(stmt)).first()
+        order = session.execute(stmt).first()
         if order is None:
             # A notification can beat bind_order(). An amount match is only
             # a reason to request redelivery, never authority to apply payment.
@@ -246,7 +281,7 @@ class Vault:
                     )
                     .limit(1)
                 )
-                if (await session.exec(pending)).first() is not None:
+                if session.scalar(pending) is not None:
                     raise VaultError("order_pending")
             raise VaultError("mandate_not_found")
         saved_amount, row = order
@@ -319,9 +354,9 @@ class Vault:
         """Read policy bounds and current eligibility together."""
         await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
-            return await self._active_mandate(session, mandate_id)
+            return await session.run_sync(self._active_mandate, mandate_id)
 
-    async def _active_mandate(self, session: AsyncSession, mandate_id: str) -> Mandate | None:
+    def _active_mandate(self, session: Session, mandate_id: str) -> Mandate | None:
         stmt = (
             select(MandateRow.payload, MandateRow.expires_at)
             .outerjoin(DenylistRow, col(MandateRow.agent_id) == DenylistRow.agent_id)
@@ -331,7 +366,7 @@ class Vault:
                 col(DenylistRow.agent_id).is_(None),
             )
         )
-        row = (await session.exec(stmt)).first()
+        row = session.execute(stmt).first()
         if row is None:
             return None
         try:

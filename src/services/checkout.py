@@ -166,18 +166,18 @@ async def run_execute(
         "retried": retried,
     }
     try:
-        async with vault.bind_order(reservation, payment["id"]) as session:
-            if session is not None:
-                await audit.log_entry(
-                    {
-                        "action": "checkout.execute",
-                        "outcome": "ok",
-                        "mandate_id": proposal.mandate_id,
-                        "agent_id": mandate.agent_id,
-                        "metadata_json": json.dumps(metadata),
-                    },
-                    session=session,
-                )
+        await vault.bind_and_audit(
+            reservation,
+            payment["id"],
+            audit,
+            {
+                "action": "checkout.execute",
+                "outcome": "ok",
+                "mandate_id": proposal.mandate_id,
+                "agent_id": mandate.agent_id,
+                "metadata_json": json.dumps(metadata),
+            },
+        )
     except VaultError:
         return await _refuse(audit, proposal, "executor_failure", mandate.agent_id, retried)
     return CheckoutExecuteResult(

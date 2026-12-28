@@ -53,6 +53,25 @@ Checkout p95 fell in all three pairs at 32 and 64 workers. At 64 workers the med
 
 A separate five-pair check used the same command with `--concurrency 1 8`, alternating which revision ran first. The two low-concurrency increases did not repeat in the medians. Single-worker checkout p99 went from 36.69 to 24.19 ms, and eight-worker capture p95 went from 91.67 to 68.58 ms. Each run has just 100 samples per row. Use repeated comparisons before drawing conclusions from individual tail measurements.
 
+## SQLite transaction stalls
+
+A request may wait in the application queue, then hold the writer slot while SQLite works or Python waits to resume. To distinguish these intervals, a local probe on [the previous revision](https://github.com/pragatikumari0927/acit-gateway/commit/4460c66748d54852ccc0520240246a176327b519) timed queue admission and release, driver calls, transaction state and event-loop resumption. At 32 workers a checkout refusal held the slot for 465 ms, with a transaction open for 444 ms. Driver calls took 22 ms in total. The loop took 269 ms to resume after just the Audit tail query. This happened without an injected delay. The longest pauses varied with host load and the probe itself adds overhead.
+
+The [storage tests](../tests/integration/test_sqlite_writers.py) reproduce the dependency without a latency threshold. Once a standalone append acquires the SQLite writer, the request loop waits on a second connection trying to write. That second connection can acquire the lock and see the committed entry only if the original transaction can finish independently. Another test occupies the default executor used for provider calls while a write completes.
+
+The [file-backed writer](ARCHITECTURE.md#audit-and-storage) removes the handoffs between database statements. The request can still wait for admission, for the loop to deliver the result, for another process holding SQLite or for storage. An in-memory database keeps its one shared connection.
+
+Five fresh pairs alternated which revision ran first, starting with the baseline. Each used `--requests 320 --concurrency 32 --burst 64` on Linux x86-64 with Python 3.12.16, SQLite 3.55.0, tmpfs and simulated provider HTTP. A lighter probe timed the writer slot from admission to release and the write interval from the start of the first INSERT, UPDATE or BEGIN IMMEDIATE through SQLAlchemy's `after_commit`. The latter includes lock acquisition and Python work. Neither interval includes waiting in the application queue.
+
+| Operation | Write interval p95, ms | Pairs with lower write p95 | Writer slot p95, ms |
+| --- | ---: | ---: | ---: |
+| Refusal Audit | 14.50 → 10.18 | 4/5 | 16.23 → 13.02 |
+| Reserve order | 8.70 → 8.37 | 2/5 | 10.54 → 10.95 |
+| Bind order and append Audit | 13.72 → 9.16 | 5/5 | 16.50 → 11.46 |
+| Apply capture | 6.27 → 3.93 | 5/5 | 7.27 → 5.03 |
+
+Each cell compares medians of five run-level p95 values. End-to-end capture p95 went from 239.49 to 170.33 ms and checkout from 724.06 to 619.98 ms. Both improved in three of five pairs. The reservation slot took slightly longer in four pairs. The 465 ms outlier did not recur on either revision in these lighter runs. Use the blocked-loop test to check the underlying behavior and the [performance workflow](#automated-regression-detection) to check request timings without probes.
+
 ## SQLite write contention
 
 The [writer queue](ARCHITECTURE.md#audit-and-storage) lets a task wait for its turn before borrowing a SQLite connection. Readers can keep using other connections in the pool. A single shared connection for all traffic would also serialize reads.

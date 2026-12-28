@@ -5,17 +5,31 @@ SQLite-backed on the same db_path seam as Vault/Audit. Stores event ids only.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.orm import Session
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import SchemaInitializer, make_engine, write_session
+from src.db.core import SchemaInitializer, make_engine, run_write, write_session
 from src.db.models import IdempotencyRow
+
+
+_T = TypeVar("_T")
+
+
+def _claim(session: Session, event_id: str) -> bool:
+    result = session.connection().execute(
+        insert(IdempotencyRow)
+        .values(event_id=event_id, created_at=datetime.now(UTC).isoformat())
+        .on_conflict_do_nothing()
+    )
+    return bool(result.rowcount)
 
 
 class IdempotencyStore:
@@ -38,12 +52,17 @@ class IdempotencyStore:
         """Commit the event ID only with its payment state and Audit entry."""
         await self._schema.ensure()
         async with write_session(self.engine) as session:
-            result = await session.exec(
-                insert(IdempotencyRow)
-                .values(event_id=event_id, created_at=datetime.now(UTC).isoformat())
-                .on_conflict_do_nothing()
-            )
-            yield session if result.rowcount else None
+            claimed = await session.run_sync(_claim, event_id)
+            yield session if claimed else None
+
+    async def apply_once(self, event_id: str, operation: Callable[[Session], _T]) -> _T | None:
+        """Commit an event with all its effects or return None for a duplicate."""
+        await self._schema.ensure()
+
+        def apply(session: Session) -> _T | None:
+            return operation(session) if _claim(session, event_id) else None
+
+        return await run_write(self.engine, apply)
 
     async def mark(self, event_id: str) -> bool:
         """Claim a standalone event with no additional side effects."""
