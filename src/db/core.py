@@ -84,7 +84,9 @@ def make_engine(db_path: str | Path) -> AsyncEngine:
             url, poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0
         )
     else:
-        engine = create_async_engine(url)
+        # Each aiosqlite connection starts a worker thread. Reuse the five
+        # pooled connections instead of opening overflow workers for each burst.
+        engine = create_async_engine(url, pool_size=5, max_overflow=0)
 
     @event.listens_for(engine.sync_engine, "connect")
     def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:

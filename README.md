@@ -58,7 +58,7 @@ uv run --locked python -m src.benchmark --requests 100 --concurrency 1 8 32 --bu
 
 The benchmark measures throughput and p50, p95 and p99 latency for refusals, successful checkouts and signed payment notifications. It also races duplicate requests, drops an order response after simulated acceptance and checks that recovery records the order once. Each scenario must produce one provider order, one payment update and a valid Audit chain.
 
-The Docker test requires exactly **two provider reads for 64 simultaneous recovery requests** in one process. A receipt search finds the candidate and a fetch by order ID verifies it. SQLite writers queue before borrowing a connection so readers can still use the pool.
+The Docker test requires exactly **two provider reads for 64 simultaneous recovery requests** in one process. A receipt search finds the candidate and a fetch by order ID verifies it. SQLite writers queue before borrowing a connection. See the [checkout measurements](docs/BENCHMARKS.md#checkout-tail-latency) for latency with up to 64 workers and the tests that limit database work per request.
 
 See the [before-and-after measurements](docs/BENCHMARKS.md#sqlite-write-contention) or the [latest Docker runs](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml?query=branch%3Amain). Add `--json` for raw samples. The provider runs in memory, so these measurements exclude network and Razorpay latency.
 
