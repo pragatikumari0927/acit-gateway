@@ -161,6 +161,8 @@ Invalid Merchant keys return 401, insufficient export privileges return 403, and
 
 A valid payment event that arrives before the order ID is stored may return HTTP 503 with `order_pending`. Its event ID remains available for redelivery. A saved order ID, exact amount and currency are required to apply a payment. A duplicate committed event returns `already_processed`.
 
+The payment amount must be a positive JSON integer in paise within SQLite's signed 64-bit range. A signed payment with a missing, fractional, floating-point or out-of-range amount returns `not_applied` with `order_mismatch`. If the decoder cannot read the JSON, including an integer beyond Python's digit limit, the Gateway returns `malformed_json` before claiming the event.
+
 ### Order reconciliation
 
 `POST /v1/mandates/{mandate_id}/reconcile` accepts the Merchant key and an optional `expected_order_id` query parameter. It reads the existing reservation even if authorization has since expired or been withdrawn. It never submits another order, authorizes new spending, releases the reservation or records a payment.

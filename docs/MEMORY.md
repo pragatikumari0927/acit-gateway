@@ -90,6 +90,10 @@ HTTP 200 can represent a successful order, a policy refusal or a lost provider r
 
 The Gateway owns a scoped OpenTelemetry exporter. FastAPI's automatic instrumentation can emit raw paths and queries through an ambient provider, so it stays off. Regression tests cover concurrent correlation, an injected Audit failure, error-span privacy and the absence of a second export path.
 
+## Webhook amount validation
+
+A signed payment with a floating-point amount could match integer paise on a saved order. An oversized integer could also fail during a pending order lookup. The Vault now checks the JSON type and SQLite range before either lookup. [Webhook tests](../tests/integration/test_webhooks.py) cover both paths, the JSON decoder limit, duplicate deliveries and a subsequent valid payment.
+
 ## Order reconciliation
 
 A lost Orders response used to leave only a manual dashboard check. The Merchant can now reconcile by receipt and provider ID. New reservations save a correlation marker. Older reservations require an independently confirmed order ID. SQLite commits the mapping and its Audit event together. [Regression tests](../tests/integration/test_reconciliation.py) exercise SDK HTTP boundaries, redelivery, conflicting results and transaction failure.
