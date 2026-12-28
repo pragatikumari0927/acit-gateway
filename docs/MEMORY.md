@@ -113,3 +113,9 @@ The Docker benchmark checks outcomes and records timings. A separate [workflow](
 ## SQLite transaction stalls
 
 [Transaction timings](BENCHMARKS.md#sqlite-transaction-stalls) showed a file-backed writer waiting for the request loop between statements with the database locked. The Gateway now runs reservation, binding, verified payment and standalone Audit transactions on one dedicated worker per file engine. It preserves the five-connection limit and the existing async session APIs. [Storage tests](../tests/integration/test_sqlite_writers.py) exercise a blocked event loop, busy provider threads, cancellation during an insert, pool disposal and reuse. The [payment tests](../tests/integration/test_webhooks.py) still require rollback of both the claim and payment when Audit fails.
+
+## Process recovery and SQLite faults
+
+The [recovery suite](../tests/integration/test_crash_recovery.py) kills a spawned Gateway at explicit write, commit and provider boundaries. The parent retains simulated orders and reopens the same SQLite file. A committed reservation blocks another dispatch even when a receipt search finds nothing. A captured payment, its event claim and its Audit entry survive together or roll back together.
+
+Real writer contention and a full database previously produced a generic HTTP 500. The API now recognizes busy, locked and full SQLite result codes and returns [a storage-specific 503](SPEC.md#results). Unrelated SQL errors still surface. [Recovery guidance](TROUBLESHOOTING.md#process-exit-or-storage-failure) separates order reconciliation from event redelivery.

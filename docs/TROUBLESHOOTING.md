@@ -27,6 +27,15 @@ Check both the HTTP status and `allowed`. A policy Refusal returns HTTP 200. The
 | `executor_failure` or `order_already_requested` | Stop automatic resubmission. Try [order reconciliation](SPEC.md#order-reconciliation) and check the original receipt in the test dashboard. A lost response can leave an order at the provider |
 | 409 on verified Audit export | Preserve the database and investigate the failed chain before trusting the export |
 
+## Process exit or storage failure
+
+An interrupted request or HTTP 503 with `storage_unavailable` leaves the caller uncertain about the outcome. An order can reach the provider before the Gateway saves its ID. Do not automatically repeat checkout or clear the reservation.
+
+1. Restore free space or resolve the competing writer. If the Gateway exited, reopen the same SQLite database and volume. Keep the database and its WAL files together.
+2. For an interrupted checkout, use the [reconciliation endpoint](SPEC.md#order-reconciliation) with the original Mandate ID. A verified match restores the mapping. If the lookup returns `order_not_found`, leave the reservation in place. Even a crash between committing the reservation and sending the request can produce this result. Investigate the original receipt before taking further action.
+3. For an interrupted payment notification, redeliver the same signed event after the mapping is available. An uncommitted claim rolls back with the payment and Audit entry. A committed claim returns `already_processed`.
+4. Check the stored payment status and the verified [Audit export](SPEC.md#5-http-contract). A successful reconciliation establishes the order ID only. It cannot confirm payment.
+
 ## Payment notifications
 
 Order creation leaves a payment pending. The server needs a signed test event for that order. The offline demo uses its own temporary database.

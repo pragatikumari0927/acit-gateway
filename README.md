@@ -87,6 +87,16 @@ See the [observability guide](docs/OBSERVABILITY.md) for trace IDs, metrics acce
 | The provider may have received a request | The reservation stays in place for manual reconciliation | [Ambiguous timeout](tests/unit/test_checkout.py) |
 | A capture arrives before the order ID is saved | A possible pending match requests redelivery. Only the exact saved ID can update payment state | [Early delivery](tests/integration/test_webhooks.py) |
 | An Audit write fails during capture | The payment update and event claim roll back together | [Atomic rollback](tests/integration/test_webhooks.py) |
+| The process dies after the provider accepts an order | The reservation blocks another POST. Reconciliation can recover the original order ID | [Process recovery](tests/integration/test_crash_recovery.py) |
+| SQLite stays busy or runs out of space | The API returns HTTP 503 with `storage_unavailable`. Check the original receipt before resubmitting checkout | [Storage recovery](docs/TROUBLESHOOTING.md#process-exit-or-storage-failure) |
+
+Run the recovery tests locally with no provider credentials.
+
+```sh
+uv run --locked --extra dev pytest -q tests/integration/test_crash_recovery.py
+```
+
+The tests kill a child process at nine points in checkout and payment processing. The simulated provider stays alive in the parent, so a second order request is observable. A separate test limits a temporary SQLite database to its current size to exercise a full database without filling the host disk. These tests cover process termination on an intact filesystem. They do not simulate power loss.
 
 The [checkout repair notes](docs/MEMORY.md#27-december-2026--checkout-repair) explain why 144 passing tests missed a first-boot failure.
 

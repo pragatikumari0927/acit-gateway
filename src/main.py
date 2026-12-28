@@ -3,12 +3,15 @@
 import hashlib
 import hmac
 import json
+import sqlite3
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.routing import iter_route_contexts
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.exc import OperationalError
 
 from src.api.dependencies import (
     get_audit,
@@ -222,6 +225,20 @@ app = FastAPI(
 
 
 app.get("/metrics", include_in_schema=False)(metrics)
+
+
+@app.exception_handler(OperationalError)
+async def storage_error(request: Request, exc: OperationalError) -> JSONResponse:
+    """Report unavailable SQLite storage without exposing SQL or assuming dispatch failed."""
+    # Extended SQLite result codes retain the primary code in the low byte.
+    code = getattr(exc.orig, "sqlite_errorcode", None)
+    if code is None or (code & 0xFF) not in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_FULL,
+    ):
+        raise exc
+    return JSONResponse({"detail": "storage_unavailable"}, status_code=503)
 
 
 @app.get("/health")
