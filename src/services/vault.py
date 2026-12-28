@@ -13,7 +13,7 @@ from secrets import token_hex
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
@@ -112,13 +112,13 @@ class Vault:
             )
             if not result.rowcount:
                 raise VaultError("order_already_requested")
-            row = await session.get(MandateRow, mandate.mandate_id)
+            # Recheck after the insert acquired the SQLite writer. Policy may
+            # have run before a concurrent revocation or denylist change.
+            current = await self._active_mandate(session, mandate.mandate_id)
             if (
-                row is None
-                or row.revoked
-                or datetime.now(UTC) >= mandate.expires_at
-                or await session.get(DenylistRow, mandate.agent_id) is not None
-                or Mandate.model_validate_json(row.payload).payment_status == "captured"
+                current is None
+                or current.authority() != mandate.authority()
+                or current.payment_status == "captured"
             ):
                 raise VaultError("mandate_invalid")
             attempt_id = token_hex(16)
@@ -139,18 +139,21 @@ class Vault:
         """Read one snapshot before any network call. Older reservations lack a marker."""
         await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
-            stmt = (
-                select(CheckoutRow, CheckoutAttemptRow)
-                .outerjoin(CheckoutAttemptRow)
-                .where(CheckoutRow.mandate_id == mandate_id)
-            )
-            result = (await session.exec(stmt)).first()
-            if result is None:
-                return None
-            row, attempt = result
-            return Reservation(
-                mandate_id, row.amount_paise, attempt.attempt_id if attempt else None, row.order_id
-            )
+            return await self._reservation(session, mandate_id)
+
+    async def _reservation(self, session: AsyncSession, mandate_id: str) -> Reservation | None:
+        stmt = (
+            select(CheckoutRow, CheckoutAttemptRow)
+            .outerjoin(CheckoutAttemptRow)
+            .where(CheckoutRow.mandate_id == mandate_id)
+        )
+        result = (await session.exec(stmt)).first()
+        if result is None:
+            return None
+        row, attempt = result
+        return Reservation(
+            mandate_id, row.amount_paise, attempt.attempt_id if attempt else None, row.order_id
+        )
 
     @asynccontextmanager
     async def bind_order(
@@ -162,27 +165,43 @@ class Vault:
         replaced reservation fails closed, including after a slow network read.
         """
         async with write_session(self.engine) as session:
+            # The UPDATE itself takes the SQLite writer lock. A NULL marker
+            # matches only a legacy reservation without an attempt row.
+            marker = (
+                select(CheckoutAttemptRow.attempt_id)
+                .where(CheckoutAttemptRow.mandate_id == expected.mandate_id)
+                .scalar_subquery()
+            )
+            bind = (
+                update(CheckoutRow)
+                .where(
+                    col(CheckoutRow.mandate_id) == expected.mandate_id,
+                    col(CheckoutRow.amount_paise) == expected.amount_paise,
+                    col(CheckoutRow.order_id).is_(None),
+                    marker == expected.attempt_id,
+                )
+                .values(order_id=order_id)
+            )
             conn = await session.connection()
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            row = await session.get(CheckoutRow, expected.mandate_id)
-            attempt = await session.get(CheckoutAttemptRow, expected.mandate_id)
-            if (
-                row is None
-                or row.amount_paise != expected.amount_paise
-                or (attempt.attempt_id if attempt else None) != expected.attempt_id
-            ):
-                raise VaultError("reservation_changed")
-            if row.order_id == order_id:
-                yield None
-                return
-            if row.order_id is not None:
-                raise VaultError("order_conflict")
-            row.order_id = order_id
             try:
-                await session.flush()
+                result = await conn.execute(bind)
             except IntegrityError as exc:
                 raise VaultError("order_conflict") from exc
-            yield session
+            if result.rowcount == 1:
+                yield session
+                return
+
+            # Diagnose only a failed match, under the same transaction.
+            current = await self._reservation(session, expected.mandate_id)
+            if (
+                current is None
+                or current.amount_paise != expected.amount_paise
+                or current.attempt_id != expected.attempt_id
+            ):
+                raise VaultError("reservation_changed")
+            if current.order_id != order_id:
+                raise VaultError("order_conflict")
+            yield None
 
     async def record_order(self, mandate_id: str, order_id: str) -> None:
         """Import a known mapping for existing callers that seed test data."""
@@ -209,7 +228,11 @@ class Vault:
             or not 0 < amount <= _SQLITE_MAX_INTEGER
         ):
             raise VaultError("order_mismatch")
-        stmt = select(CheckoutRow).where(CheckoutRow.order_id == order_id)
+        stmt = (
+            select(CheckoutRow.amount_paise, MandateRow)
+            .outerjoin(MandateRow, col(CheckoutRow.mandate_id) == MandateRow.mandate_id)
+            .where(CheckoutRow.order_id == order_id)
+        )
         order = (await session.exec(stmt)).first()
         if order is None:
             # A notification can beat bind_order(). An amount match is only
@@ -226,9 +249,9 @@ class Vault:
                 if (await session.exec(pending)).first() is not None:
                     raise VaultError("order_pending")
             raise VaultError("mandate_not_found")
-        if amount != order.amount_paise or currency != "INR":
+        saved_amount, row = order
+        if amount != saved_amount or currency != "INR":
             raise VaultError("order_mismatch")
-        row = await session.get(MandateRow, order.mandate_id)
         if row is None:
             raise VaultError("mandate_not_found")
         mandate = Mandate.model_validate_json(row.payload)
@@ -239,13 +262,38 @@ class Vault:
         row.payload = mandate.model_dump_json()
         return mandate
 
+    async def authenticate_checkout(
+        self, mandate_id: str, parsed: Mandate, token: str
+    ) -> tuple[Mandate, dict[str, Any]]:
+        """Read the immutable Mandate and registered signing key in one snapshot."""
+        await self._schema.ensure()
+        stmt = (
+            select(MandateRow.payload, AgentRow.public_key_pem)
+            .outerjoin(AgentRow, col(MandateRow.agent_id) == AgentRow.agent_id)
+            .where(MandateRow.mandate_id == mandate_id, MandateRow.agent_id == parsed.agent_id)
+        )
+        async with AsyncSession(self.engine) as session:
+            row = (await session.exec(stmt)).first()
+        if row is None:
+            raise VaultError("mandate_invalid")
+        mandate = Mandate.model_validate_json(row[0])
+        if parsed.authority() != mandate.authority():
+            raise VaultError("mandate_invalid")
+        if not row[1]:
+            raise VaultError("invalid_signature")
+        return mandate, self._verify(token, mandate.agent_id, row[1])
+
     async def verify_signature(self, token: str, agent_id: str) -> dict[str, Any]:
+        """Verify an Agent token independently of a checkout."""
         await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
             row = await session.get(AgentRow, agent_id)
         if not row:
             raise VaultError("unknown_agent")
-        pub = row.public_key_pem
+        return self._verify(token, agent_id, row.public_key_pem)
+
+    @staticmethod
+    def _verify(token: str, agent_id: str, pub: str) -> dict[str, Any]:
         try:
             claims = verify_jwt(token, pub)
         except Exception as e:  # jwt errors
@@ -264,28 +312,35 @@ class Vault:
         return Mandate.model_validate_json(row.payload)
 
     async def validate_mandate(self, mandate_id: str) -> bool:
+        """Check current spending authority."""
+        return await self.get_active_mandate(mandate_id) is not None
+
+    async def get_active_mandate(self, mandate_id: str) -> Mandate | None:
+        """Read policy bounds and current eligibility together."""
         await self._schema.ensure()
         async with AsyncSession(self.engine) as session:
-            stmt = (
-                select(
-                    MandateRow.expires_at,
-                    MandateRow.revoked,
-                    col(DenylistRow.agent_id).is_not(None).label("denied"),
-                )
-                .where(MandateRow.mandate_id == mandate_id)
-                .outerjoin(DenylistRow, col(MandateRow.agent_id) == DenylistRow.agent_id)
+            return await self._active_mandate(session, mandate_id)
+
+    async def _active_mandate(self, session: AsyncSession, mandate_id: str) -> Mandate | None:
+        stmt = (
+            select(MandateRow.payload, MandateRow.expires_at)
+            .outerjoin(DenylistRow, col(MandateRow.agent_id) == DenylistRow.agent_id)
+            .where(
+                MandateRow.mandate_id == mandate_id,
+                MandateRow.revoked == 0,
+                col(DenylistRow.agent_id).is_(None),
             )
-            row = (await session.exec(stmt)).first()
-        if not row:
-            return False
-        expires_at, revoked, denied = row
-        if revoked or denied:
-            return False
+        )
+        row = (await session.exec(stmt)).first()
+        if row is None:
+            return None
         try:
-            exp = datetime.fromisoformat(expires_at)
-        except Exception:  # noqa: BLE001 - tolerate bad stored data
-            return False
-        return exp.tzinfo is not None and datetime.now(UTC) < exp
+            expiry = datetime.fromisoformat(row[1])
+        except (ValueError, TypeError):
+            return None
+        if expiry.tzinfo is None or datetime.now(UTC) >= expiry:
+            return None
+        return Mandate.model_validate_json(row[0])
 
     async def revoke_mandate(self, mandate_id: str) -> None:
         await self._schema.ensure()

@@ -60,10 +60,7 @@ class PolicyEngine:
         safe, _, _ = PromptFirewall().sanitize(proposal.model_dump(by_alias=True))
         if not safe:
             return _refuse(mandate_id, "idpi_detected")
-        if not await self.vault.validate_mandate(mandate_id):
-            return _refuse(mandate_id, "mandate_invalid")
-
-        mandate = await self.vault.get_mandate(mandate_id)
+        mandate = await self.vault.get_active_mandate(mandate_id)
         if mandate is None:
             return _refuse(mandate_id, "mandate_invalid")
 

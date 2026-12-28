@@ -97,14 +97,12 @@ async def run_execute(
     except ProtocolParseError as exc:
         return await _refuse(audit, proposal, exc.reason_code)
 
-    mandate = await vault.get_mandate(proposal.mandate_id)
-    if mandate is None or parsed.authority() != mandate.authority():
-        return await _refuse(audit, proposal, "mandate_invalid")
-
     try:
-        claims = await vault.verify_signature(token or "", mandate.agent_id)
-    except VaultError:
-        return await _refuse(audit, proposal, "invalid_signature")
+        mandate, claims = await vault.authenticate_checkout(
+            proposal.mandate_id, parsed, token or ""
+        )
+    except VaultError as exc:
+        return await _refuse(audit, proposal, exc.reason_code)
     expiry = claims.get("exp")
     if (
         not isinstance(expiry, int)

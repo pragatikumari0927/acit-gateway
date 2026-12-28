@@ -427,3 +427,140 @@ async def test_successful_checkout_uses_already_recorded_path(gateway):
     assert (await client.post(PATH)).json()["status"] == "already_recorded"
     assert remote["calls"] == [("POST", "/v1/orders")]
     assert len(await deps.get_audit().get_full_chain()) == 1
+
+
+@pytest.mark.parametrize(("operation", "borrows", "budget"), [("checkout", 4, 8), ("capture", 1, 5)])
+async def test_signed_requests_bound_database_work(
+    gateway, monkeypatch, operation, borrows, budget
+) -> None:
+    """Count work on the shared engine after startup, independent of runner speed."""
+    from sqlalchemy import event
+    from src.demo import simulate_payment
+
+    client, submit, remote = gateway
+    remote["reply"] = {}
+    await deps.get_audit().verify_chain()
+    if operation == "capture":
+        assert await submit() is None
+        await deps.get_idempotency().seen("warm")
+        monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test_offline")
+    engine = deps.get_engine().sync_engine
+    checkouts = statements = 0
+
+    def borrow(*args: object) -> None:
+        nonlocal checkouts
+        checkouts += 1
+
+    def execute(*args: object) -> None:
+        nonlocal statements
+        statements += 1
+
+    event.listen(engine, "checkout", borrow)
+    event.listen(engine, "before_cursor_execute", execute)
+    try:
+        if operation == "checkout":
+            assert await submit() is None
+        else:
+            assert await simulate_payment(client, "order_recovered", 19900, "captured") == "applied"
+    finally:
+        event.remove(engine, "checkout", borrow)
+        event.remove(engine, "before_cursor_execute", execute)
+
+    assert remote["calls"] == [("POST", "/v1/orders")]
+    assert await deps.get_audit().verify_chain()
+    # Identity and policy each read once. Reservation and binding each write
+    # in a separate transaction. Capture claims, updates and audits together.
+    assert checkouts <= borrows, (checkouts, statements)
+    assert statements <= budget
+
+
+@pytest.mark.parametrize("withdraw", ["revoke", "deny"])
+async def test_reservation_rechecks_authority_after_policy(gateway, monkeypatch, withdraw) -> None:
+    """A concurrent change after policy must roll back the reservation before dispatch."""
+    from src.services.vault import Reservation
+
+    _, submit, remote = gateway
+    vault = deps.get_vault()
+    reserve = vault.reserve_order
+
+    async def withdraw_then_reserve(mandate: Mandate, amount_paise: int) -> Reservation:
+        if withdraw == "revoke":
+            await vault.revoke_mandate(mandate.mandate_id)
+        else:
+            await vault.add_to_denylist(mandate.agent_id)
+        return await reserve(mandate, amount_paise)
+
+    monkeypatch.setattr(vault, "reserve_order", withdraw_then_reserve)
+    assert await submit() == "mandate_invalid"
+    assert remote["calls"] == []
+    assert await vault.get_reservation("m-recovery") is None
+    assert await deps.get_audit().verify_chain()
+
+
+async def test_binding_checks_amount_and_marker_even_for_same_order(gateway) -> None:
+    """A stale caller must not see a different reservation as a successful replay."""
+    from dataclasses import replace
+
+    from src.services.vault import VaultError
+
+    vault = deps.get_vault()
+    mandate = await vault.get_mandate("m-recovery")
+    reservation = await vault.reserve_order(mandate, 19900)
+    changed = (replace(reservation, amount_paise=19901), replace(reservation, attempt_id=None))
+    for stale in changed:
+        with pytest.raises(VaultError, match="reservation_changed"):
+            async with vault.bind_order(stale, "order_test"):
+                pytest.fail("stale claim")
+    assert await vault.get_reservation(mandate.mandate_id) == reservation
+    await vault.record_order(mandate.mandate_id, "order_test")
+    async with vault.bind_order(reservation, "order_test") as session:
+        assert session is None
+    for stale in changed:
+        with pytest.raises(VaultError, match="reservation_changed"):
+            async with vault.bind_order(stale, "order_test"):
+                pytest.fail("stale replay")
+
+
+async def test_independent_engines_bind_and_append_only_once(gateway) -> None:
+    """SQLite arbitrates callers that share neither a writer queue nor a recovery task."""
+    from src.services.vault import Vault
+
+    vault = deps.get_vault()
+    audit = deps.get_audit()
+    mandate = await vault.get_mandate("m-recovery")
+    claim = await vault.reserve_order(mandate, 19900)
+    other = Vault(vault.db_path)
+    barrier = asyncio.Barrier(2)
+
+    async def bind(writer: Vault) -> bool:
+        await barrier.wait()
+        async with writer.bind_order(claim, "order_race") as session:
+            if session is None:
+                return False
+            await audit.log_entry(
+                {"action": "checkout.reconcile", "outcome": "ok", "mandate_id": "m-recovery"},
+                session=session,
+            )
+            return True
+
+    try:
+        assert sorted(await asyncio.gather(bind(vault), bind(other))) == [False, True]
+        assert (await other.get_reservation("m-recovery")).order_id == "order_race"
+        assert len(await audit.get_full_chain()) == 1
+        assert await audit.verify_chain()
+    finally:
+        await other.engine.dispose()
+
+
+async def test_missing_agent_key_does_not_authorize_stored_bounds(gateway) -> None:
+    """The Vault can contain imported bounds before an Agent key is registered."""
+    from src.services.vault import VaultError
+
+    vault = deps.get_vault()
+    original = await vault.get_mandate("m-recovery")
+    orphan = original.model_copy(update={"mandate_id": "orphan", "agent_id": "missing"})
+    await vault.store_mandate(orphan)
+    with pytest.raises(VaultError, match="invalid_signature"):
+        await vault.authenticate_checkout("orphan", orphan, "no-key")
+    with pytest.raises(VaultError, match="mandate_invalid"):
+        await vault.authenticate_checkout("orphan", original, "no-key")

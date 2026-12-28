@@ -58,11 +58,9 @@ class AuditLogger:
         self._schema = SchemaInitializer(self.engine)
 
     async def _last_entry_hash(self, session: AsyncSession) -> str:
-        stmt = select(AuditRow).order_by(_APPEND_ORDER.desc()).limit(1)
-        row = (await session.exec(stmt)).first()
-        if row is None:
-            return GENESIS_HASH
-        return row.entry_hash
+        stmt = select(AuditRow.entry_hash).order_by(_APPEND_ORDER.desc()).limit(1)
+        entry_hash = (await session.exec(stmt)).first()
+        return GENESIS_HASH if entry_hash is None else entry_hash
 
     async def log_entry(
         self,

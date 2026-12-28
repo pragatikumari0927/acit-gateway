@@ -184,3 +184,22 @@ async def test_schema_check_recovers_from_failure(tmp_path: Path, message: str) 
         assert not await store.mark("event")
     finally:
         await store.engine.dispose()
+
+
+async def test_bursts_reuse_a_bounded_file_connection_pool(tmp_path: Path) -> None:
+    """Concurrent readers should reuse a fixed set of SQLite workers across bursts."""
+    vault = Vault(tmp_path / "burst.db")
+    opened = 0
+
+    @event.listens_for(vault.engine.sync_engine, "connect")
+    def count_new_connections(*args: object) -> None:
+        nonlocal opened
+        opened += 1
+
+    try:
+        await vault.add_to_denylist("blocked")
+        for _ in range(2):
+            assert all(await asyncio.gather(*(vault.is_denied("blocked") for _ in range(64))))
+        assert 1 <= opened <= 5
+    finally:
+        await vault.engine.dispose()

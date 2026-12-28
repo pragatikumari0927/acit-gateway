@@ -101,3 +101,7 @@ A lost Orders response used to leave only a manual dashboard check. The Merchant
 ## MCP Catalog replies
 
 An unused JSON-RPC field previously appeared as `null`, which made the presence of `error` ambiguous. Separate response models and [Catalog tests](../tests/integration/test_mcp_catalog.py) keep success and error fields mutually exclusive and preserve request IDs.
+
+## Checkout database work
+
+The original warm success path used six connection checkouts and 14 SQL statements. The Vault now joins related reads and binds the provider order with a conditional update. Integration tests cap this path at four checkouts and eight statements. Capture uses five statements, including the Audit write. The tests also exercise withdrawal between policy and reservation, stale attempts and independent engines competing to bind the same order. The [paired measurements](BENCHMARKS.md#checkout-tail-latency) use a five-connection pool for file-backed SQLite.

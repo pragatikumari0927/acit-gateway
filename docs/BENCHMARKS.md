@@ -24,11 +24,40 @@ The timer includes HTTPX, in-process ASGI routing, signature verification, datab
 - **p50, p95 and p99** use the nearest rank of individual durations. For 100 requests, p95 is the 95th shortest duration. The JSON includes nanosecond samples, elapsed time and peak requests in flight.
 - **Workers** are concurrent tasks in a single process. This closed-loop test excludes network, TLS, external provider delays and waiting in a load generator queue. It cannot establish production capacity or a service-level objective.
 
+## Checkout tail latency
+
+A successful warm checkout now borrows a connection four times and issues eight SQL statements. The [request tests](../tests/integration/test_reconciliation.py) previously counted six borrows and 14 statements. Related reads share a query, the reservation still checks current spending authority after acquiring the writer lock, and one conditional update binds the order. A capture reads the order and Mandate together, bringing its statement count from six to five. File-backed SQLite reuses up to five connections per engine.
+
+This table compares [the baseline](https://github.com/pragatikumari0927/acit-gateway/commit/2c243dedb62fc077c6ccc210a202d8be00695956) with those changes. Each cell shows **before → after**, using the median of three runs per revision. Each revision ran alone on the same Linux x86-64 host with Python 3.12.16, SQLite 3.55.0 and tmpfs. Pairs one and three ran the baseline first. Pair two reversed the order.
+
+```sh
+TMPDIR=/dev/shm uv run --locked python -m src.benchmark --requests 100 --concurrency 1 8 32 64 --burst 64 --json
+```
+
+| Workers | Workload | Requests/s | p50 ms | p95 ms | p99 ms |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | checkout | 52.19 → 61.47 | 17.46 → 14.11 | 24.63 → 24.88 | 32.79 → 63.57 |
+| 1 | over_limit | 90.56 → 110.83 | 9.36 → 7.61 | 15.37 → 12.68 | 26.41 → 17.14 |
+| 1 | capture | 148.89 → 148.72 | 6.24 → 6.30 | 10.03 → 9.19 | 10.73 → 14.55 |
+| 8 | checkout | 45.15 → 53.04 | 163.01 → 140.02 | 284.32 → 196.48 | 311.18 → 201.66 |
+| 8 | over_limit | 74.00 → 99.51 | 98.91 → 78.48 | 162.65 → 135.88 | 213.81 → 140.76 |
+| 8 | capture | 163.57 → 147.25 | 48.93 → 48.16 | 58.12 → 119.06 | 60.45 → 122.15 |
+| 32 | checkout | 43.88 → 63.70 | 686.86 → 508.44 | 926.48 → 608.04 | 978.82 → 651.68 |
+| 32 | over_limit | 73.20 → 103.47 | 415.55 → 311.34 | 691.08 → 440.18 | 737.37 → 471.28 |
+| 32 | capture | 146.91 → 142.61 | 206.71 → 215.62 | 235.85 → 262.14 | 238.44 → 276.83 |
+| 64 | checkout | 40.14 → 70.88 | 1422.00 → 736.74 | 2043.22 → 1063.89 | 2056.32 → 1087.47 |
+| 64 | over_limit | 73.90 → 97.45 | 878.59 → 642.18 | 1215.59 → 904.36 | 1221.04 → 916.40 |
+| 64 | capture | 103.84 → 191.83 | 498.53 → 269.86 | 609.11 → 341.59 | 633.20 → 355.36 |
+
+Checkout p95 fell in all three pairs at 32 and 64 workers. At 64 workers the median fell by 48%. Results varied at lower concurrency. In this table, single-worker checkout p99 rose from 32.79 to 63.57 ms and eight-worker capture p95 rose from 58.12 to 119.06 ms. Capture p95 also rose by 11% at 32 workers.
+
+A separate five-pair check used the same command with `--concurrency 1 8`, alternating which revision ran first. The two low-concurrency increases did not repeat in the medians. Single-worker checkout p99 went from 36.69 to 24.19 ms, and eight-worker capture p95 went from 91.67 to 68.58 ms. Each run has just 100 samples per row. Use repeated comparisons before drawing conclusions from individual tail measurements.
+
 ## SQLite write contention
 
 The [writer queue](ARCHITECTURE.md#audit-and-storage) lets a task wait for its turn before borrowing a SQLite connection. Readers can keep using other connections in the pool. A single shared connection for all traffic would also serialize reads.
 
-The table compares [the previous revision](https://github.com/pragatikumari0927/acit-gateway/commit/51d0411ce5d9668863e8f83bec7152679e258f37) with this change. Each cell shows **before → after**. Values are medians of three runs per revision on the same Linux x86-64 host with Python 3.12.16, SQLite 3.55.0 and a temporary database on tmpfs. The command above ran with `--json`, one process at a time. The first and third pairs ran the previous revision first. The second pair reversed that order.
+The table compares [the previous revision](https://github.com/pragatikumari0927/acit-gateway/commit/51d0411ce5d9668863e8f83bec7152679e258f37) with the [writer queue in PR #40](https://github.com/pragatikumari0927/acit-gateway/pull/40). Each cell shows **before → after**. Values are medians of three runs per revision on the same Linux x86-64 host with Python 3.12.16, SQLite 3.55.0 and a temporary database on tmpfs. The opening command ran with `--json`, one process at a time. The first and third pairs ran the previous revision first. The second pair reversed that order.
 
 | Workers | Workload | Requests/s | p50 ms | p95 ms | p99 ms |
 | ---: | --- | ---: | ---: | ---: | ---: |
