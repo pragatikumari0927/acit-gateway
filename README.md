@@ -68,6 +68,8 @@ See the [before-and-after measurements](docs/BENCHMARKS.md#sqlite-write-contenti
 
 SQLite remains the default. The [PostgreSQL workflow](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/postgres.yml) runs both engines in Docker at 1, 8, 32 and 64 workers. It records 2,400 request timings and checks that 64 concurrent copies produce the same payment and recovery outcomes on both engines.
 
+The [multi-instance test](docs/BENCHMARKS.md#multi-instance-concurrency) forces four independent Gateway processes to compete for the same orders. It checks that only one order is created per Mandate, then restarts the Gateway and replays both payments to verify duplicate protection.
+
 [Run the comparison locally](docs/DATABASES.md#compare-both-engines-without-provider-keys) with a disposable server and simulated payments. The [migration guide](docs/DATABASES.md#move-an-existing-sqlite-installation) covers moving a verified SQLite backup to an empty PostgreSQL database.
 
 ## Rehearse database recovery

@@ -16,6 +16,27 @@ Run from the repository root with Python 3.11–3.13. After installing dependenc
 
 These are closed-loop, single-process measurements. PostgreSQL includes the local server round trip. Neither engine incurs provider latency. Hardware, filesystem durability, deployment distance and competing workers can change the ranking.
 
+## Multi-instance concurrency
+
+Can two Gateway processes create orders for the same Mandate? Run the following command inside the [disposable PostgreSQL example](DATABASES.md#compare-both-engines-without-provider-keys), after setting `ACIT_TEST_POSTGRES_URL`. The test creates and drops its own database. It ignores the operator's `DATABASE_URL` and uses generated keys and one shared order simulator.
+
+```sh
+uv run --locked python -m src.instances --instances 4 --copies 16
+```
+
+Each of the four Python processes starts its own FastAPI application and PostgreSQL connection pool. Each submits 16 copies of the same request per round. The coordinator holds a table lock until PostgreSQL reports a blocked writer from **every** pool. Five rounds must overlap this way. If a process never reaches the lock, the run fails.
+
+| Scenario | Competing requests | Required result |
+| --- | --- | --- |
+| Normal checkout | 64 checkouts, then 64 captures | One order POST, one allowed checkout, one applied capture |
+| Reply lost after order creation | 64 checkouts, 64 reconciliations, then 64 captures | One order POST, one lost reply, one order binding, one applied capture |
+
+In the second case an early payment notification must remain retryable until the order is bound. Concurrent recovery shares reads within each process. Four processes make eight simulated GETs in total, one receipt search and one lookup by ID per process. No retry creates another order.
+
+After all workers exit, a fresh application resubmits both signed events. Both must return `already_processed`. The test checks both stored payment IDs and the entire Audit chain of 131 events (128 checkout decisions, one reconciliation and two captures).
+
+[CI](../.github/workflows/postgres.yml) saves `instances.json` in the `database-comparison` artifact. For a smaller run, choose 2–4 processes and 1–16 copies per process. The harness forces contention on a single host with in-process HTTP requests. Use it to check correctness across processes. Throughput scaling, network partitions and real provider latency remain unmeasured.
+
 ## What the numbers mean
 
 Every worker count starts a new FastAPI lifespan with a fresh SQLite WAL file or PostgreSQL database. A worker submits the next request when the previous response has been checked. Workloads run in this order against the same set of Mandates.

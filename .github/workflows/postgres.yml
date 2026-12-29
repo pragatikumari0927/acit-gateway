@@ -38,7 +38,7 @@ jobs:
       - name: Verify migrations, rollback and independent PostgreSQL writers
         run: |
           test -n "$ACIT_TEST_POSTGRES_URL"
-          .venv/bin/python -m pytest -q tests/integration/test_{migrations,postgres}.py
+          .venv/bin/python -m pytest -q tests/integration/test_{migrations,postgres,instances}.py
       - name: Build the Gateway image
         run: docker build -t acit-compare .
       - name: Simulate PostgreSQL loss and restore from a sealed backup in Docker
@@ -56,6 +56,29 @@ jobs:
               .provider_posts == 2 and .provider_gets == 2 and
               .backup_ms > 0 and .restore_ms > 0 and .recovery_ms > .restore_ms)
             | "PostgreSQL recovery passed. Backup \(.backup_ms) ms, restore \(.restore_ms) ms, full recovery \(.recovery_ms) ms."
+          ' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Race four independent Gateway processes on one PostgreSQL database
+        shell: bash
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          report="$RUNNER_TEMP/instances.json"
+          docker run --rm --network "container:$PG_CONTAINER" --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            -e ACIT_TEST_POSTGRES_URL acit-compare python -B -m src.instances \
+            --instances 4 --copies 16 > "$report"
+          jq -er '
+            select(.backend == "postgresql" and .provider == "simulated" and
+              .instances == 4 and .copies_per_instance == 16 and
+              (.blocked_instances | length) == 5 and all(.blocked_instances[]; . == 4) and
+              .normal.checkout.allowed == 1 and .normal.provider_gets == 0 and
+              .lost_reply.checkout.executor_failure == 1 and .lost_reply.early_event == "order_pending" and
+              .lost_reply.reconcile == {"reconciled":1,"already_recorded":63} and .lost_reply.provider_gets == 8 and
+              all(.normal, .lost_reply; .provider_posts == 1 and .checkout.order_already_requested == 63
+                and .capture == {"applied":1,"already_processed":63} and .payment_status == "captured"
+                and .replay_after_restart == "already_processed") and
+              .chain_ok and .audit_events == 131)
+            | "Multi-instance checks passed. Four processes overlapped in five races and verified \(.audit_events) Audit events."
           ' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare both databases in Docker with 64 simultaneous deliveries
         shell: bash
@@ -92,5 +115,6 @@ jobs:
           path: |
             ${{ runner.temp }}/databases.json
             ${{ runner.temp }}/postgres-recovery.json
+            ${{ runner.temp }}/instances.json
           if-no-files-found: error
           retention-days: 14
