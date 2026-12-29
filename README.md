@@ -78,6 +78,8 @@ The [disaster recovery drill](docs/RECOVERY.md) backs up two signed purchases, r
 uv run --locked python -m src.recovery_drill
 ```
 
+With a [disposable PostgreSQL server](docs/DATABASES.md#compare-both-engines-without-provider-keys), add `--postgres` to drop the original test database and recover into a new one. [PostgreSQL recovery](docs/RECOVERY.md#postgresql-backup-and-recovery) runs in Docker on every PR.
+
 The JSON result includes backup, restore and end-to-end recovery times. See [scheduled backups](docs/RECOVERY.md#create-and-schedule-backups) and [the restore procedure](docs/RECOVERY.md#restore-in-isolation) before using an existing database.
 
 ## Watch a recovery in Grafana

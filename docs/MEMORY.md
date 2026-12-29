@@ -127,3 +127,7 @@ The [operator commands](RECOVERY.md) take online backups and restore them to new
 ## PostgreSQL and SQLite
 
 SQLite stays the default. [Migrations](DATABASES.md) preserve unversioned SQLite data and support a verified, one-way import to empty PostgreSQL tables. The [live tests](../tests/integration/test_postgres.py) check concurrent installation, cross-pool Audit ordering, rollback, a blocked capture, revocation, denial and redelivery after a lock timeout. [Docker comparison](BENCHMARKS.md#sqlite-versus-postgresql) runs the same signed workloads on both stores with simulated payments. The SQLite performance regression gate remains independent.
+
+## PostgreSQL disaster recovery
+
+[Portable backups](RECOVERY.md#postgresql-backup-and-recovery) use a single PostgreSQL read snapshot and the same table transfer code as the verified importer. A blocked reader test proves that an Agent and denial committed together stay on the same side of the snapshot. The Docker drill removes the disposable source before restoring and checks payment redelivery, lost-reply reconciliation and the full Audit prefix. Cluster configuration and changes after the snapshot require separate recovery.
