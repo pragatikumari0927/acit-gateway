@@ -398,3 +398,101 @@ async def test_blocked_audit_returns_503_then_redelivers_once(database, monkeypa
             assert await deps.get_audit().verify_chain()
     finally:
         deps.get_razorpay_client.cache_clear()
+
+
+async def test_live_backup_pins_one_snapshot_before_concurrent_commit(database, tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from src.backup import create_postgres, verify
+
+    await migrate(database)
+    engine = make_engine(database)
+    try:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql(
+                "INSERT INTO agents SELECT 'agent-' || n, 'key', 'now' FROM generate_series(1,1003) n"
+            )
+        async with engine.begin() as holder:
+            await holder.exec_driver_sql("LOCK TABLE denylist IN ACCESS EXCLUSIVE MODE")
+            await holder.exec_driver_sql("INSERT INTO agents VALUES ('during', 'key', 'now')")
+            await holder.exec_driver_sql("INSERT INTO denylist VALUES ('during', 'now')")
+            task = asyncio.create_task(create_postgres(database, tmp_path))
+            await wait_for_blocked_writer(holder)
+        first = await task
+        second = await create_postgres(database, tmp_path)
+        for receipt, count in ((first, 0), (second, 1)):
+            path = tmp_path / receipt.file
+            assert path.stat().st_mode & 0o077 == 0
+            assert verify(path, receipt.sha256) == receipt
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT count(*) FROM agents").fetchone() == (1003 + count,)
+                assert db.execute("SELECT count(*) FROM denylist").fetchone() == (count,)
+                assert db.execute("SELECT revision FROM acit_schema").fetchone() == (2,)
+    finally:
+        await engine.dispose()
+
+
+async def test_postgres_backup_cli_rejects_bad_chain_without_publishing(database, tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    from src.backup import verify
+
+    def backup():
+        result = subprocess.run(
+            [sys.executable, "-m", "src.backup", "create-postgres", str(tmp_path)],
+            env={"DATABASE_URL": database, "PYTHON_DOTENV_DISABLED": "1"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert database not in result.stdout + result.stderr
+        assert "Traceback" not in result.stderr
+        return result
+
+    missing = await asyncio.to_thread(backup)
+    assert missing.returncode and not list(tmp_path.iterdir())
+    await migrate(database)
+    log = AuditLogger(database)
+    try:
+        for stamp in ("2000", "1900", "1900"):
+            await log.log_entry({"action": "replay", "outcome": "ok", "timestamp": stamp})
+        saved = await asyncio.to_thread(backup)
+        assert saved.returncode == 0, saved.stderr
+        receipt = json.loads(saved.stdout)
+        path = tmp_path / receipt["file"]
+        assert verify(path, receipt["sha256"]).audit_events == 3
+        async with log.engine.begin() as conn:
+            await conn.exec_driver_sql("UPDATE audit SET outcome='changed' WHERE rowid=1")
+        broken = await asyncio.to_thread(backup)
+        assert broken.returncode and not broken.stdout
+        assert list(tmp_path.iterdir()) == [path]
+        assert verify(path, receipt["sha256"]).audit_events == 3
+    finally:
+        await log.engine.dispose()
+
+
+async def test_postgres_loss_and_redelivery_drill(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    operator = tmp_path / "operator.db"
+    result = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "src.recovery_drill", "--postgres"],
+        env={**os.environ, "DATABASE_URL": f"sqlite:///{operator}"},
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert os.environ["ACIT_TEST_POSTGRES_URL"] not in result.stdout + result.stderr
+    assert result.returncode == 0, result.stderr
+    assert not operator.exists()
+    report = json.loads(result.stdout)
+    assert report["backend"] == "postgresql"
+    assert report["snapshot_events"] == 3 and report["final_events"] == 6
+    assert report["provider_posts"] == report["provider_gets"] == 2
+    assert report["corruption_rejected"] and report["chain_ok"]
+    assert report["backup_ms"] > 0 and 0 < report["restore_ms"] < report["recovery_ms"]

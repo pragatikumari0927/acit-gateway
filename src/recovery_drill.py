@@ -1,18 +1,24 @@
-"""Lose a disposable Gateway database and recover two signed purchases offline."""
+"""Recover two simulated purchases after losing a disposable Gateway database."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 import httpx
 
-from src.backup import create, restore
-from src.benchmark import _prepare, _setup, _verify_payment
+from src.backup import Receipt, create, create_postgres, restore
+from src.benchmark import SignedRequest, _prepare, _setup, _verify_payment
+from src.db.testing import temporary_postgres
 from src.demo import configure_offline, require, simulate_payment
+from src.migrate import migrate
 from src.offline import OfflineOrders, offline_client
 
 
@@ -31,10 +37,28 @@ async def _export(client: httpx.AsyncClient) -> list[dict]:
     return list(data["entries"])
 
 
-async def _run(directory: Path) -> dict[str, int | float]:
+@asynccontextmanager
+async def _storage(directory: Path, postgres: bool) -> AsyncIterator[Path | str]:
+    if postgres:
+        async with temporary_postgres() as url:
+            yield url
+    else:
+        with TemporaryDirectory(dir=directory) as work:
+            yield Path(work) / "gateway.db"
+
+
+async def _restore(snapshot: Path, destination: Path | str, sha256: str) -> None:
+    if isinstance(destination, Path):
+        restore(snapshot, destination, sha256)
+    else:
+        await migrate(destination, snapshot, sha256)
+
+
+async def _run(directory: Path, postgres: bool = False) -> dict[str, int | float | str]:
     provider = OfflineOrders(lost_receipt="lost")
-    with TemporaryDirectory(dir=directory) as live:
-        source = Path(live) / "live.db"
+    async with _storage(directory, postgres) as source:
+        if isinstance(source, str):
+            await migrate(source)
         async with offline_client(source, provider) as client:
             key, offer = await _setup(client)
             _, paid = await _prepare(client, "paid", key, offer)
@@ -46,24 +70,44 @@ async def _run(directory: Path) -> dict[str, int | float]:
             require(await pending.submit(client) == "executor_failure", "Expected a lost reply")
             original = await _export(client)
             started = perf_counter_ns()
-            receipt = await asyncio.to_thread(create, source, directory)
+            if isinstance(source, Path):
+                receipt = await asyncio.to_thread(create, source, directory)
+            else:
+                receipt = await create_postgres(source, directory)
             backup_ms = _elapsed(started)
             require(receipt.audit_events == len(original) == 3, "Unexpected snapshot")
 
-    # Only the backup and simulated provider survive disposal of the entire live directory.
+    # The original file or PostgreSQL database has already been removed.
+    async with _storage(directory, postgres) as destination:
+        require(destination != source, "Recovery requires fresh storage")
+        return await _recover(
+            directory, destination, receipt, provider, pending, original, backup_ms
+        )
+
+
+async def _recover(
+    directory: Path,
+    destination: Path | str,
+    receipt: Receipt,
+    provider: OfflineOrders,
+    pending: SignedRequest,
+    original: list[dict],
+    backup_ms: float,
+) -> dict[str, int | float | str]:
+    amount = pending.amount_paise
     snapshot = directory / receipt.file
-    destination = directory / "restored.db"
     damaged = directory / "damaged.db"
     damaged.write_bytes(snapshot.read_bytes()[:512])
     try:
-        restore(damaged, destination, receipt.sha256)
+        await _restore(damaged, destination, receipt.sha256)
     except ValueError:
-        require(not destination.exists(), "Partial restore published")
+        if isinstance(destination, Path):
+            require(not destination.exists(), "Partial restore published")
     else:
         raise RuntimeError("Truncated backup accepted")
 
     started = perf_counter_ns()
-    restore(snapshot, destination, receipt.sha256)
+    await _restore(snapshot, destination, receipt.sha256)
     restore_ms = _elapsed(started)
     async with offline_client(destination, provider) as client:
         require(await _export(client) == original, "Restored Audit differs")
@@ -98,6 +142,7 @@ async def _run(directory: Path) -> dict[str, int | float]:
         )
         require(provider.calls == ["POST", "POST", "GET", "GET"], "Unexpected SDK calls")
         return {
+            "backend": "sqlite" if isinstance(destination, Path) else "postgresql",
             "backup_ms": backup_ms,
             "restore_ms": restore_ms,
             "recovery_ms": _elapsed(started),
@@ -111,7 +156,26 @@ async def _run(directory: Path) -> dict[str, int | float]:
         }
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Exercise a temporary source and a separate empty recovery target."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--postgres", action="store_true", help="Use ACIT_TEST_POSTGRES_URL")
+    args = parser.parse_args()
+    if args.postgres and not os.getenv("ACIT_TEST_POSTGRES_URL"):
+        parser.error("Set ACIT_TEST_POSTGRES_URL to a dedicated PostgreSQL test server")
     with TemporaryDirectory() as folder:
         configure_offline(folder)
-        print(json.dumps(asyncio.run(_run(Path(folder)))))
+        try:
+            report = asyncio.run(_run(Path(folder), args.postgres))
+        except Exception as exc:
+            if not args.postgres:
+                raise
+            parser.exit(
+                1,
+                f"PostgreSQL drill failed ({type(exc).__name__}). Check the test server and access.\n",
+            )
+        print(json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()

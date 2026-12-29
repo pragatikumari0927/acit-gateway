@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sqlalchemy import Connection, create_engine, func, literal_column, select
+from sqlalchemy import Connection, create_engine, literal_column, select
 from sqlalchemy.engine import URL
 from sqlmodel import SQLModel
 
@@ -16,6 +16,7 @@ from src.backup import restore
 from src.db import schema
 from src.db.core import make_engine
 from src.db.models import AuditRow
+from src.db.transfer import copy_tables
 from src.services.audit import verify_audit_rows
 
 
@@ -35,16 +36,7 @@ def _copy(target: Connection, snapshot: Path) -> None:
             db.exec_driver_sql("PRAGMA trusted_schema=OFF")
             db.exec_driver_sql("PRAGMA query_only=ON")
             schema.current(db)  # Also accept verified, unversioned SQLite backups.
-            for table in tables:
-                read = select(table)
-                if table.name == "audit":
-                    read = read.order_by(literal_column("rowid"))
-                count = 0
-                for batch in db.execute(read).mappings().partitions(500):
-                    target.execute(table.insert(), [dict(row) for row in batch])
-                    count += len(batch)
-                if count != target.scalar(select(func.count()).select_from(table)):
-                    raise ValueError("Incomplete migration")
+            copy_tables(db, target)
     finally:
         source.dispose()
 

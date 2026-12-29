@@ -1,8 +1,9 @@
-"""Create a live SQLite snapshot, verify a sealed snapshot or restore to a fresh file."""
+"""Back up SQLite or PostgreSQL, verify a sealed snapshot or restore a fresh SQLite file."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -15,9 +16,14 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 from pydantic import BaseModel
+from sqlalchemy import Connection, create_engine
+from sqlalchemy.engine import URL
 from sqlmodel import SQLModel
 
+from src.db import schema
+from src.db.core import make_engine
 from src.db.models import AuditRow
+from src.db.transfer import copy_tables
 from src.services.audit import verify_audit_rows
 
 _SIDECARS = ("-wal", "-shm", "-journal")
@@ -142,6 +148,39 @@ def create(source: Path, directory: Path) -> Receipt:
         return _publish(staged, target)
 
 
+def _snapshot_postgres(source: Connection, staged: Path) -> None:
+    # Pin a single view before reading the revision or any data. Refuse a
+    # partial export when row-level security would silently omit records.
+    source.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    source.exec_driver_sql("SET LOCAL row_security = off")
+    schema.current(source)
+    output = create_engine(URL.create("sqlite", database=str(staged)))
+    try:
+        with output.begin() as target:
+            target.exec_driver_sql("PRAGMA foreign_keys=ON")
+            schema.upgrade(target)
+            copy_tables(source, target)
+    finally:
+        output.dispose()
+
+
+async def create_postgres(url: str, directory: Path) -> Receipt:
+    """Seal a portable snapshot of the Gateway tables from a live PostgreSQL database."""
+    if not url.startswith(("postgresql://", "postgresql+asyncpg://")):
+        raise ValueError("PostgreSQL source required")
+    target = directory / datetime.now(UTC).strftime("acit-pg-%Y%m%dT%H%M%S.%fZ.db")
+    with TemporaryDirectory(dir=directory) as work:
+        staged = Path(work) / "snapshot.db"
+        staged.touch(mode=0o600)
+        engine = make_engine(url)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(_snapshot_postgres, staged)
+        finally:
+            await engine.dispose()
+        return _publish(staged, target)
+
+
 def restore(snapshot: Path, target: Path, sha256: str) -> Receipt:
     """Verify the exact bytes to be installed, then publish only to a fresh path."""
     _check_snapshot(snapshot)
@@ -169,6 +208,10 @@ def main() -> None:
     backup = commands.add_parser("create", help="Write a timestamped file in an existing directory")
     backup.add_argument("source", type=Path)
     backup.add_argument("directory", type=Path)
+    postgres = commands.add_parser(
+        "create-postgres", help="Read the exported PostgreSQL DATABASE_URL"
+    )
+    postgres.add_argument("directory", type=Path)
     for name in ("verify", "restore"):
         command = commands.add_parser(name)
         command.add_argument("snapshot", type=Path)
@@ -180,6 +223,17 @@ def main() -> None:
     try:
         if args.command == "create":
             receipt = create(args.source, args.directory)
+        elif args.command == "create-postgres":
+            if not os.getenv("DATABASE_URL"):
+                parser.error("Set DATABASE_URL to the PostgreSQL source")
+            try:
+                receipt = asyncio.run(create_postgres(os.environ["DATABASE_URL"], args.directory))
+            except Exception as exc:
+                # Driver errors may contain URLs, bound values or provider payloads.
+                parser.exit(
+                    1,
+                    f"PostgreSQL snapshot failed ({type(exc).__name__}). Check storage, schema and Audit.\n",
+                )
         elif args.command == "verify":
             receipt = verify(args.snapshot, args.sha256)
         else:

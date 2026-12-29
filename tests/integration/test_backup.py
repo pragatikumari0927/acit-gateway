@@ -216,3 +216,21 @@ def test_restore_requires_an_unambiguous_gateway_path(
     with pytest.raises(ValueError):
         restore(tmp_path / receipt.file, tmp_path / name, receipt.sha256)
     assert not (tmp_path / name).exists()
+
+
+def test_postgres_tools_require_explicit_database(tmp_path: Path) -> None:
+    cli("create-postgres", tmp_path, ok=False)
+    cli("--postgres", module="src.recovery_drill", ok=False)
+    assert not list(tmp_path.iterdir())
+
+
+def test_postgres_drill_does_not_print_the_database_url() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "src.recovery_drill", "--postgres"],
+        env={"ACIT_TEST_POSTGRES_URL": "postgresql://role:private-marker@localhost:bad-port/test"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0 and not result.stdout
+    assert "Traceback" not in result.stderr and "private-marker" not in result.stderr

@@ -41,6 +41,22 @@ jobs:
           .venv/bin/python -m pytest -q tests/integration/test_{migrations,postgres}.py
       - name: Build the Gateway image
         run: docker build -t acit-compare .
+      - name: Simulate PostgreSQL loss and restore from a sealed backup in Docker
+        shell: bash
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          report="$RUNNER_TEMP/postgres-recovery.json"
+          docker run --rm --network "container:$PG_CONTAINER" --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            -e ACIT_TEST_POSTGRES_URL acit-compare python -B -m src.recovery_drill --postgres > "$report"
+          jq -er '
+            select(.backend == "postgresql" and .chain_ok and .corruption_rejected and
+              .snapshot_events == 3 and .final_events == 6 and
+              .provider_posts == 2 and .provider_gets == 2 and
+              .backup_ms > 0 and .restore_ms > 0 and .recovery_ms > .restore_ms)
+            | "PostgreSQL recovery passed. Backup \(.backup_ms) ms, restore \(.restore_ms) ms, full recovery \(.recovery_ms) ms."
+          ' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare both databases in Docker with 64 simultaneous deliveries
         shell: bash
         env:
@@ -73,6 +89,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: database-comparison
-          path: ${{ runner.temp }}/databases.json
+          path: |
+            ${{ runner.temp }}/databases.json
+            ${{ runner.temp }}/postgres-recovery.json
           if-no-files-found: error
           retention-days: 14
