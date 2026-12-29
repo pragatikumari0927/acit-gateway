@@ -1,6 +1,6 @@
 """Mandate Vault (C3): identity, storage, TTL/revocation/denylist.
 
-SQLModel and SQLite. Async services can share a transaction via the injected session.
+Async services share a database session when committing related effects.
 """
 
 from __future__ import annotations
@@ -13,21 +13,20 @@ from secrets import token_hex
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, update
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy import ColumnElement, delete, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.orm import Session
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import SchemaInitializer, make_engine, run_write, write_session
+from src.db.core import SchemaInitializer, insert_for, make_engine, run_write, write_session
 from src.db.models import AgentRow, CheckoutAttemptRow, CheckoutRow, DenylistRow, MandateRow
 from src.models.mandate import Mandate
 from src.services.audit import AuditLogger
 from src.utils.crypto import verify_jwt
 
-_SQLITE_MAX_INTEGER = (1 << 63) - 1
+_MAX_INTEGER = (1 << 63) - 1
 
 
 @dataclass(frozen=True)
@@ -47,7 +46,7 @@ class VaultError(Exception):
 
 
 class Vault:
-    """SQLite-backed store for agents + mandates + denylist. db_path injected."""
+    """Persistent store for agents + mandates + denylist. db_path injected."""
 
     def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
@@ -59,7 +58,7 @@ class Vault:
         await self._schema.ensure()
         async with write_session(self.engine) as session:
             await session.exec(
-                insert(AgentRow)
+                insert_for(session, AgentRow)
                 .values(
                     agent_id=agent_id,
                     public_key_pem=public_key_pem,
@@ -84,7 +83,7 @@ class Vault:
         await self._schema.ensure()
         async with write_session(self.engine) as session:
             await session.exec(
-                insert(MandateRow)
+                insert_for(session, MandateRow)
                 .values(
                     mandate_id=mandate.mandate_id,
                     agent_id=mandate.agent_id,
@@ -106,7 +105,7 @@ class Vault:
 
         def reserve(session: Session) -> Reservation:
             result = session.connection().execute(
-                insert(CheckoutRow)
+                insert_for(session, CheckoutRow)
                 .values(
                     mandate_id=mandate.mandate_id,
                     amount_paise=amount_paise,
@@ -115,9 +114,15 @@ class Vault:
             )
             if not result.rowcount:
                 raise VaultError("order_already_requested")
-            # Recheck after the insert acquired the SQLite writer. Policy may
-            # have run before a concurrent revocation or denylist change.
-            current = self._active_mandate(session, mandate.mandate_id)
+            # A missing denylist row cannot be locked. Serialize against denial
+            # on a stable Agent key before taking a fresh READ COMMITTED snapshot.
+            postgres = self.engine.dialect.name == "postgresql"
+            if postgres:
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock_shared(17491003, hashtext(:agent))"),
+                    {"agent": mandate.agent_id},
+                )
+            current = self._active_mandate(session, mandate.mandate_id, lock=postgres)
             if (
                 current is None
                 or current.authority() != mandate.authority()
@@ -187,7 +192,7 @@ class Vault:
         return await run_write(self.engine, record)
 
     def _bind(self, session: Session, expected: Reservation, order_id: str) -> bool:
-        # The UPDATE itself takes the SQLite writer lock. A NULL marker
+        # The UPDATE itself serializes competing bindings. A NULL marker
         # matches only a legacy reservation without an attempt row.
         marker = (
             select(CheckoutAttemptRow.attempt_id)
@@ -255,30 +260,40 @@ class Vault:
         payment_status: str,
         payment_id: str,
     ) -> Mandate:
-        """Apply a payment inside the SQLite transaction that claimed its event."""
-        # JSON floats and booleans can equal integers. SQLite binds signed 64-bit values.
+        """Apply a payment with the session that claimed its event."""
+        # JSON floats and booleans can equal integers. Both stores bind signed 64-bit values.
         if (
             not isinstance(amount, int)
             or isinstance(amount, bool)
-            or not 0 < amount <= _SQLITE_MAX_INTEGER
+            or not 0 < amount <= _MAX_INTEGER
         ):
             raise VaultError("order_mismatch")
+        postgres = self.engine.dialect.name == "postgresql"
         stmt = (
             select(CheckoutRow.amount_paise, MandateRow)
-            .outerjoin(MandateRow, col(CheckoutRow.mandate_id) == MandateRow.mandate_id)
+            .join(
+                MandateRow,
+                col(CheckoutRow.mandate_id) == MandateRow.mandate_id,
+                isouter=not postgres,
+            )
             .where(CheckoutRow.order_id == order_id)
         )
+        if postgres:
+            # Distinct event IDs may target the same Mandate. Reread under
+            # its row lock before deciding whether capture is terminal.
+            stmt = stmt.with_for_update(of=MandateRow)
         order = session.execute(stmt).first()
         if order is None:
             # A notification can beat bind_order(). An amount match is only
             # a reason to request redelivery, never authority to apply payment.
             if currency == "INR":
+                unbound: ColumnElement[bool] = col(CheckoutRow.order_id).is_(None)
+                if postgres:
+                    # A binding may have committed since the first statement.
+                    unbound = unbound | (col(CheckoutRow.order_id) == order_id)
                 pending = (
                     select(CheckoutRow.mandate_id)
-                    .where(
-                        col(CheckoutRow.order_id).is_(None),
-                        CheckoutRow.amount_paise == amount,
-                    )
+                    .where(unbound, CheckoutRow.amount_paise == amount)
                     .limit(1)
                 )
                 if session.scalar(pending) is not None:
@@ -356,7 +371,9 @@ class Vault:
         async with AsyncSession(self.engine) as session:
             return await session.run_sync(self._active_mandate, mandate_id)
 
-    def _active_mandate(self, session: Session, mandate_id: str) -> Mandate | None:
+    def _active_mandate(
+        self, session: Session, mandate_id: str, *, lock: bool = False
+    ) -> Mandate | None:
         stmt = (
             select(MandateRow.payload, MandateRow.expires_at)
             .outerjoin(DenylistRow, col(MandateRow.agent_id) == DenylistRow.agent_id)
@@ -366,6 +383,8 @@ class Vault:
                 col(DenylistRow.agent_id).is_(None),
             )
         )
+        if lock:
+            stmt = stmt.with_for_update(read=True, of=MandateRow)
         row = session.execute(stmt).first()
         if row is None:
             return None
@@ -395,6 +414,13 @@ class Vault:
         await self._schema.ensure()
         now = datetime.now(UTC).isoformat()
         async with write_session(self.engine) as session:
+            if self.engine.dialect.name == "postgresql":
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(17491003, hashtext(:agent))"),
+                    {"agent": agent_id},
+                )
             await session.exec(
-                insert(DenylistRow).values(agent_id=agent_id, added_at=now).on_conflict_do_nothing()
+                insert_for(session, DenylistRow)
+                .values(agent_id=agent_id, added_at=now)
+                .on_conflict_do_nothing()
             )

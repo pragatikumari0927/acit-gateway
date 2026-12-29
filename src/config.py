@@ -36,7 +36,8 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = Field(
         default="sqlite:///./data/acit.db",
-        description="SQLite database URL",
+        description="SQLite or PostgreSQL database URL",
+        repr=False,
     )
 
     # Chaos engineering

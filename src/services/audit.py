@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Integer, literal_column
+from sqlalchemy import BigInteger, literal_column
 from sqlalchemy.orm import Session
 from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -25,7 +25,7 @@ from src.db.models import AuditRow
 
 GENESIS_HASH = "0" * 64
 # The chain follows the insertion sequence, even for tied timestamps or a clock rollback.
-_APPEND_ORDER = literal_column("rowid", Integer)
+_APPEND_ORDER = literal_column("rowid", BigInteger)
 
 
 def _canonical_fields(entry: dict[str, Any]) -> str:
@@ -64,7 +64,7 @@ def verify_audit_rows(rows: Iterable[AuditRow]) -> bool:
 
 
 class AuditLogger:
-    """Append-only SHA-256 hash-chained audit log backed by SQLite."""
+    """Append-only SHA-256 hash-chained audit log."""
 
     def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)
@@ -82,21 +82,26 @@ class AuditLogger:
         *,
         session: AsyncSession | None = None,
     ) -> str:
-        """Append in the caller's existing SQLite transaction, or reserve the writer."""
+        """Append in the caller's session or reserve a standalone writer."""
         if session is not None:
             return await session.run_sync(self.append_to, entry)
         await self._schema.ensure()
 
         def standalone(writer: Session) -> str:
-            writer.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            if self.engine.dialect.name == "sqlite":
+                writer.connection().exec_driver_sql("BEGIN IMMEDIATE")
             return self.append_to(writer, entry)
 
         return await run_write(self.engine, standalone)
 
     def append_to(self, session: Session, entry: dict[str, Any]) -> str:
-        """Append with the caller's existing SQLite transaction."""
+        """Append with the caller's session, holding the chain tail until commit."""
         entry_id = entry.get("entry_id") or str(uuid.uuid4())
         timestamp = entry.get("timestamp") or datetime.now(UTC).isoformat()
+        if self.engine.dialect.name == "postgresql":
+            # This also covers an empty chain. A separate statement after
+            # waiting sees the prior writer's commit at READ COMMITTED.
+            session.connection().exec_driver_sql("SELECT pg_advisory_xact_lock(17491001)")
         previous_hash = self._last_entry_hash(session)
         record = {
             "entry_id": entry_id,

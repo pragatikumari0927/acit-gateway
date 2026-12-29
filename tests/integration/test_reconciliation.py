@@ -340,6 +340,7 @@ async def test_legacy_reservation_requires_matching_operator_confirmation(gatewa
     client, submit, remote = gateway
     db = deps.get_vault().db_path
     with sqlite3.connect(db) as old_db:
+        old_db.execute("DROP TABLE acit_schema")  # Pre-marker files were unversioned.
         old_db.execute("DROP TABLE checkout_attempts")
         old_db.execute("INSERT INTO checkout_orders VALUES ('m-recovery', 19900, NULL)")
     deps.get_vault.cache_clear()

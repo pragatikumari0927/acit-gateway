@@ -61,7 +61,7 @@ See `ARCHITECTURE.md` for Mermaid diagrams of flow, components, boundaries, and 
 - **C3 Mandate Vault**: `Vault(db_path)`. `register_agent`, `store_mandate`, `verify_signature`, `validate_mandate`, `revoke_mandate`, `is_denied`, `add_to_denylist`. ES256 JWT. Failures via `VaultError.reason_code`.
 - **C4 Prompt Firewall**: Deterministic IDPI sanitizer on raw input. No LLM.
 - **C5 Policy Engine / Guardrails**: Deterministic bounds, SKU, price, discount, and dark-pattern checks. Returns `PolicyResult`.
-- **C6 Audit Logger**: Append-only SQLite. SHA-256 hash chain. Every allow and every Refusal writes here.
+- **C6 Audit Logger**: Append-only on SQLite or PostgreSQL. SHA-256 hash chain. Every allow and every Refusal writes here.
 - **C7 Chaos**: Pre-dispatch timeout injection at the Razorpay adapter. Graceful Refusal + Audit.
 - **C8 Dark-Pattern Tests**: Check false urgency, invented discounts and confirm-shaming in each Proposal.
 
@@ -161,11 +161,11 @@ Checkout returns `mandate_id`, `allowed`, `reason_code`, `violations` and `payme
 
 Invalid Merchant keys return 401, insufficient export privileges return 403, and invalid request schemas return 422. These are HTTP errors before checkout evaluation. Replacing approved bounds or exporting a failed audit chain returns 409.
 
-When SQLite reports `SQLITE_BUSY`, `SQLITE_LOCKED` or `SQLITE_FULL` during a request, the Gateway returns HTTP 503 with `{"detail":"storage_unavailable"}`. No SQL, bound parameters or retry interval are included. An order may already exist at the provider. After storage recovers, [reconcile the original Mandate](#order-reconciliation) before attempting checkout again. For a payment notification, redeliver the same signed event with the same event ID.
+When SQLite reports `SQLITE_BUSY`, `SQLITE_LOCKED` or `SQLITE_FULL` during a request, the Gateway returns HTTP 503 with `{"detail":"storage_unavailable"}`. The same response covers pool timeouts, invalidated connections and PostgreSQL lock timeouts, deadlocks, serialization failures and full disks. PostgreSQL lock waits are bounded at five seconds per lock. No SQL, bound parameters or retry interval are included. An order may already exist at the provider. After storage recovers, [reconcile the original Mandate](#order-reconciliation) before attempting checkout again. For a payment notification, redeliver the same signed event with the same event ID.
 
 A valid payment event that arrives before the order ID is stored may return HTTP 503 with `order_pending`. Its event ID remains available for redelivery. A saved order ID, exact amount and currency are required to apply a payment. A duplicate committed event returns `already_processed`.
 
-The payment amount must be a positive JSON integer in paise within SQLite's signed 64-bit range. A signed payment with a missing, fractional, floating-point or out-of-range amount returns `not_applied` with `order_mismatch`. If the decoder cannot read the JSON, including an integer beyond Python's digit limit, the Gateway returns `malformed_json` before claiming the event.
+The payment amount must be a positive JSON integer in paise within the signed 64-bit range of both databases. A signed payment with a missing, fractional, floating-point or out-of-range amount returns `not_applied` with `order_mismatch`. If the decoder cannot read the JSON, including an integer beyond Python's digit limit, the Gateway returns `malformed_json` before claiming the event.
 
 ### Order reconciliation
 
@@ -193,7 +193,7 @@ New requests include a random correlation value in `notes.acit_attempt`. [Receip
 
 ## 7. Implementation
 
-- Language and stack: Python 3.11+, FastAPI, Pydantic v2, SQLite (direct or SQLAlchemy Core), PyJWT + cryptography (ES256), Razorpay SDK (test keys only).
+- Language and stack: Python 3.11+, FastAPI, Pydantic v2, SQLite or PostgreSQL via SQLAlchemy, PyJWT + cryptography (ES256), Razorpay SDK (test keys only).
 - Dependency injection: `db_path` supplied to Vault and Audit. Razorpay client injected at the execution seam.
 - Verification spans unit, integration and chaos tests. See the [run guide](../README.md#verify-changes).
 - Development rules live in [AGENTS.md](AGENTS.md) and [RULES.md](RULES.md).

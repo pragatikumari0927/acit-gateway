@@ -1,6 +1,6 @@
 """Durable Razorpay webhook idempotency store (H2).
 
-SQLite-backed on the same db_path seam as Vault/Audit. Stores event ids only.
+Shares storage with Vault and Audit. Stores event ids only.
 """
 
 from __future__ import annotations
@@ -11,12 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeVar
 
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.orm import Session
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.core import SchemaInitializer, make_engine, run_write, write_session
+from src.db.core import SchemaInitializer, insert_for, make_engine, run_write, write_session
 from src.db.models import IdempotencyRow
 
 
@@ -25,7 +24,7 @@ _T = TypeVar("_T")
 
 def _claim(session: Session, event_id: str) -> bool:
     result = session.connection().execute(
-        insert(IdempotencyRow)
+        insert_for(session, IdempotencyRow)
         .values(event_id=event_id, created_at=datetime.now(UTC).isoformat())
         .on_conflict_do_nothing()
     )
@@ -33,7 +32,7 @@ def _claim(session: Session, event_id: str) -> bool:
 
 
 class IdempotencyStore:
-    """SQLite-backed event-id dedup. db_path injected."""
+    """Durable event-id dedup. db_path injected."""
 
     def __init__(self, db_path: str | Path, *, engine: AsyncEngine | None = None) -> None:
         self.db_path = str(db_path)

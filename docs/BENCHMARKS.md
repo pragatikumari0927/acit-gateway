@@ -6,11 +6,19 @@ How much work does a signed checkout take, and what survives a burst of retries?
 uv run --locked python -m src.benchmark --requests 100 --concurrency 1 8 32 --burst 64
 ```
 
-Run from the repository root with Python 3.11–3.13. After installing dependencies, the command works offline. It generates temporary keys, uses the installed Razorpay SDK with a [simulated HTTP transport](../src/offline.py) and removes the databases on exit. It accepts no URL or credentials. Add `--json > benchmark.json` for raw samples and outcome counts.
+Run from the repository root with Python 3.11–3.13. After installing dependencies, the command works offline. It generates temporary keys, uses the installed Razorpay SDK with a [simulated HTTP transport](../src/offline.py) and removes the databases on exit. This default mode needs no database URL or credentials. Add `--json > benchmark.json` for raw samples and outcome counts.
+
+## SQLite versus PostgreSQL
+
+[Start a disposable server](DATABASES.md#compare-both-engines-without-provider-keys) and add `--compare-postgres` to repeat each profile on PostgreSQL. The runs alternate which backend goes first. Setup, migrations, signature generation and one warm-up request per workload are outside the timed interval. Each engine gets a five-connection budget. SQLite reserves one connection for the writer. PostgreSQL uses asyncpg over TCP with an independent lock for each payment row and a shared Audit tail.
+
+[CI](../.github/workflows/postgres.yml) uses the same Gateway image and runner for both engines, with data on tmpfs. The `database-comparison` artifact contains `databases.json` with one complete report per backend. Each includes three workloads × four worker counts × 100 raw samples, actual peak concurrency, elapsed time, percentiles and rates. A separate 64-copy burst checks both normal and lost replies. CI fails on an incorrect result or differing race outcomes. Cross-engine speed differences are descriptive. The [paired SQLite regression check](#automated-regression-detection) still compares revisions independently.
+
+These are closed-loop, single-process measurements. PostgreSQL includes the local server round trip. Neither engine incurs provider latency. Hardware, filesystem durability, deployment distance and competing workers can change the ranking.
 
 ## What the numbers mean
 
-Every worker count starts a new FastAPI lifespan with a fresh SQLite file in WAL mode. A worker submits the next request when the previous response has been checked. Workloads run in this order against the same set of Mandates.
+Every worker count starts a new FastAPI lifespan with a fresh SQLite WAL file or PostgreSQL database. A worker submits the next request when the previous response has been checked. Workloads run in this order against the same set of Mandates.
 
 | Workload | Request | Required outcome |
 | --- | --- | --- |

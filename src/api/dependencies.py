@@ -37,7 +37,7 @@ _audit_admin_api_key = APIKeyHeader(
 
 
 def _db_path_from_url(url: str) -> str:
-    """Convert a sqlite URL to a filesystem path suitable for aiosqlite."""
+    """Keep PostgreSQL URLs intact and expose paths for SQLite services."""
     prefix = "sqlite+aiosqlite:///"
     if url.startswith(prefix):
         return url[len(prefix) :]
@@ -65,7 +65,7 @@ def _default_catalog_file() -> str:
 def get_engine() -> AsyncEngine:
     from src.db.core import make_engine
 
-    return make_engine(_db_path_from_url(settings.DATABASE_URL))
+    return make_engine(settings.DATABASE_URL)
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
@@ -81,13 +81,13 @@ def get_vault() -> Vault:
 
 @lru_cache
 def get_audit() -> AuditLogger:
-    """Hash-chained Audit logger on the same SQLite file as Vault."""
+    """Hash-chained Audit logger on the same database as Vault."""
     return AuditLogger(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
 
 
 @lru_cache
 def get_idempotency() -> IdempotencyStore:
-    """Webhook event-id store on the same SQLite file as Vault/Audit."""
+    """Webhook event-id store on the same database as Vault/Audit."""
     return IdempotencyStore(_db_path_from_url(settings.DATABASE_URL), engine=get_engine())
 
 
