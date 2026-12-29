@@ -131,3 +131,7 @@ SQLite stays the default. [Migrations](DATABASES.md) preserve unversioned SQLite
 ## PostgreSQL disaster recovery
 
 [Portable backups](RECOVERY.md#postgresql-backup-and-recovery) use a single PostgreSQL read snapshot and the same table transfer code as the verified importer. A blocked reader test proves that an Agent and denial committed together stay on the same side of the snapshot. The Docker drill removes the disposable source before restoring and checks payment redelivery, lost-reply reconciliation and the full Audit prefix. Cluster configuration and changes after the snapshot require separate recovery.
+
+## Multiple Gateway processes
+
+The [process test](BENCHMARKS.md#multi-instance-concurrency) observes PostgreSQL lock waiters from separate pools before releasing each round. It verifies one order per Mandate and one capture per payment even after all processes restart. Each process still performs its own two recovery reads. This test measures correctness under forced contention.

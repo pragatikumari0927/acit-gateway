@@ -22,10 +22,13 @@ Use a disposable PostgreSQL 16 server. The test role needs `CREATEDB` on that se
   export ACIT_TEST_POSTGRES_URL="postgresql://acit:$password@127.0.0.1:55432/postgres"
   uv run --locked --extra dev python -m pytest -q tests/integration/test_migrations.py tests/integration/test_postgres.py
   uv run --locked python -m src.benchmark --compare-postgres --requests 100 --concurrency 1 8 32 64 --burst 64
+  uv run --locked python -m src.instances --instances 4 --copies 16
 )
 ```
 
 The comparison uses the [same workloads](BENCHMARKS.md) for both engines. It ignores operator `DATABASE_URL`, replaces payment credentials with generated test values and intercepts the Razorpay SDK's HTTP calls. Keep `ACIT_TEST_POSTGRES_URL` separate from the application configuration. Test URLs accept no query overrides. The default test suite skips the live PostgreSQL cases when this variable is absent. The [PostgreSQL workflow](../.github/workflows/postgres.yml) runs them on every PR and push to main.
+
+The [multi-instance test](BENCHMARKS.md#multi-instance-concurrency) in the same example races four independent Gateway processes against a shared database and checks for duplicate orders and payments after a restart.
 
 ## Install or upgrade a schema
 
