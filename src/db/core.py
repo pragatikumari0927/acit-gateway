@@ -1,24 +1,27 @@
-"""Async DB engine + session factory with WAL pragmas for SQLite."""
+"""SQLite WAL and PostgreSQL engines with a shared service interface."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import copy_context
 from pathlib import Path
 from threading import Event
 from typing import Any, TypeVar
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import Engine, create_engine, event, inspect
+from sqlalchemy import Engine, create_engine, event, make_url
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
+
+from src.db import schema
 
 # All services backed by the same async engine compete for one SQLite writer.
 # A weak key lets temporary databases and disposed app lifespans go away.
@@ -53,8 +56,19 @@ class _FileWriter:
 _file_writers: WeakKeyDictionary[AsyncEngine, _FileWriter] = WeakKeyDictionary()
 
 
-def _writer_lock(engine: AsyncEngine) -> asyncio.Lock:
+def insert_for(
+    session: Session | AsyncSession, model: type[SQLModel]
+) -> postgresql.Insert | sqlite.Insert:
+    """Use the connected dialect's ON CONFLICT implementation."""
+    if session.get_bind().dialect.name == "postgresql":
+        return postgresql.insert(model)
+    return sqlite.insert(model)
+
+
+def _writer_lock(engine: AsyncEngine) -> asyncio.Lock | nullcontext[None]:
     """Queue local writers before they borrow connections. SQLite still coordinates processes."""
+    if engine.dialect.name == "postgresql":
+        return nullcontext()
     return _writers.setdefault(engine, asyncio.Lock())
 
 
@@ -66,7 +80,7 @@ async def write_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 
 
 async def run_write(engine: AsyncEngine, operation: Callable[[Session], _T]) -> _T:
-    """Run a complete SQLite transaction, including commit, on one worker."""
+    """Run an atomic operation on the pool or the dedicated SQLite file worker."""
     async with _writer_lock(engine):
         writer = _file_writers.get(engine)
         if writer is None:
@@ -137,17 +151,33 @@ class SchemaInitializer:
 
     async def _prepare(self) -> None:
         async with self._engine.connect() as conn:
-            tables = await conn.run_sync(lambda db: inspect(db).get_table_names())
-        if SQLModel.metadata.tables.keys() <= set(tables):
-            return
-        # Release the read connection before queuing. create_all rechecks under the lock.
+            if await conn.run_sync(schema.current):
+                return
+        # Release the read connection before queuing. Recheck under the install lock.
         async with _writer_lock(self._engine), self._engine.begin() as conn:
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
-            await conn.run_sync(SQLModel.metadata.create_all)
+            await conn.run_sync(schema.upgrade)
 
 
 def make_engine(db_path: str | Path) -> AsyncEngine:
-    """Create an async engine for SQLite with WAL pragmas applied on every connection."""
+    """Open a SQLite path or a PostgreSQL URL without treating a DSN as a filename."""
+    if isinstance(db_path, str) and "://" in db_path:
+        if db_path.startswith(("postgresql://", "postgresql+asyncpg://")):
+            pg_url = make_url(db_path).set(drivername="postgresql+asyncpg")
+            if not pg_url.database:
+                raise ValueError("PostgreSQL database name required")
+            return create_async_engine(
+                pg_url,
+                pool_size=5,
+                max_overflow=0,
+                isolation_level="READ COMMITTED",
+                connect_args={"server_settings": {"lock_timeout": "5s"}},
+                hide_parameters=True,
+            )
+        if not db_path.startswith(("sqlite:///", "sqlite+aiosqlite:///")):
+            raise ValueError("Unsupported database URL")
+        db_path = db_path.split(":///", 1)[1]
+    if not db_path:
+        raise ValueError("Database path required")
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     url = f"sqlite+aiosqlite:///{db_path}"
     if str(db_path) == ":memory:":

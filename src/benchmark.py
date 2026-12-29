@@ -1,4 +1,4 @@
-"""Measure local signed checkout and stress duplicate handling without network I/O."""
+"""Measure signed checkout with a simulated provider and isolated databases."""
 
 from __future__ import annotations
 
@@ -6,10 +6,12 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import platform
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -183,9 +185,9 @@ async def _verify_payment(client: httpx.AsyncClient, mid: str, *, captured: bool
     )
 
 
-async def _profile(directory: Path, count: int, concurrency: int) -> dict[str, Any]:
+async def _profile(database: Path | str, count: int, concurrency: int) -> dict[str, Any]:
     provider = OfflineOrders()
-    async with offline_client(directory / f"workers-{concurrency}.db", provider) as client:
+    async with offline_client(database, provider) as client:
         key, offer = await _setup(client)
         cases = [await _prepare(client, f"bench-{i}", key, offer) for i in range(count + 1)]
 
@@ -258,11 +260,11 @@ async def _burst(
     return outcomes, peak
 
 
-async def _stress(directory: Path, size: int) -> dict[str, Any]:
+async def _stress(database: Path | str, size: int) -> dict[str, Any]:
     provider = OfflineOrders(lost_receipt="lost_reply")
     report: dict[str, Any] = {"burst_size": size}
     expected = {}
-    async with offline_client(directory / "stress.db", provider) as client:
+    async with offline_client(database, provider) as client:
         key, offer = await _setup(client)
         for mid in ("normal", "lost_reply"):
             _, case = await _prepare(client, mid, key, offer)
@@ -324,23 +326,66 @@ async def _stress(directory: Path, size: int) -> dict[str, Any]:
     return {**report, "chain_ok": True, "audit_events": events}
 
 
-async def _run(directory: Path, args: argparse.Namespace) -> dict[str, Any]:
-    profiles = [await _profile(directory, args.requests, workers) for workers in args.concurrency]
+@asynccontextmanager
+async def _database(
+    path: Path, backend: str, environment: dict[str, str]
+) -> AsyncIterator[Path | str]:
+    """Each profile and stress run gets fresh storage outside the timed region."""
+    if backend == "sqlite":
+        environment["sqlite"] = sqlite3.sqlite_version
+        yield path
+        return
+    from src.db import schema
+    from src.db.core import make_engine
+    from src.db.testing import temporary_postgres
+
+    async with temporary_postgres() as url:
+        engine = make_engine(url)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(schema.upgrade)
+                version = await conn.exec_driver_sql("SHOW server_version")
+                environment["postgresql"] = str(version.scalar_one())
+        finally:
+            await engine.dispose()
+        yield url
+
+
+def _report(count: int) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "environment": {
             "python": platform.python_version(),
-            "sqlite": sqlite3.sqlite_version,
             "os": platform.system(),
             "machine": platform.machine(),
             "transport": "in-process ASGI",
             "provider": "simulated",
         },
-        "requests_per_workload": args.requests,
+        "requests_per_workload": count,
         "warmup_per_workload": 1,
-        "profiles": profiles,
-        "stress": await _stress(directory, args.burst),
+        "profiles": [],
     }
+
+
+async def _run(directory: Path, args: argparse.Namespace) -> dict[str, Any]:
+    backends = ["sqlite", "postgresql"] if args.compare_postgres else ["sqlite"]
+    reports = {name: _report(args.requests) for name in backends}
+    for index, workers in enumerate(args.concurrency):
+        # Alternate which backend runs first. Lifespans never overlap.
+        path = directory / f"workers-{workers}.db"
+        for name in backends[::-1] if index % 2 else backends:
+            report = reports[name]
+            async with _database(path, name, report["environment"]) as db:
+                report["profiles"].append(await _profile(db, args.requests, workers))
+    for name, report in reports.items():
+        async with _database(directory / "stress.db", name, report["environment"]) as db:
+            report["stress"] = await _stress(db, args.burst)
+    if not args.compare_postgres:
+        return reports["sqlite"]
+    for name, report in reports.items():
+        report["environment"]["backend"] = name
+    _check(reports["sqlite"]["stress"] == reports["postgresql"]["stress"], "Race results differ")
+    return reports
 
 
 def main() -> None:
@@ -356,7 +401,14 @@ def main() -> None:
     parser.add_argument(
         "--json", action="store_true", help="Include machine-readable raw timing samples"
     )
+    parser.add_argument(
+        "--compare-postgres",
+        action="store_true",
+        help="Repeat each workload on ACIT_TEST_POSTGRES_URL using disposable databases",
+    )
     args = parser.parse_args()
+    if args.compare_postgres and not os.getenv("ACIT_TEST_POSTGRES_URL"):
+        parser.error("Set ACIT_TEST_POSTGRES_URL to a dedicated PostgreSQL test server.")
     if not 1 <= args.requests <= 1000 or not 2 <= args.burst <= 64:
         parser.error("Use 1–1000 requests and a burst of 2–64.")
     if (
@@ -371,7 +423,18 @@ def main() -> None:
     if args.json:
         print(json.dumps(report, separators=(",", ":")))
         return
-    print(f"Offline ASGI · simulated provider · {args.requests} measured requests per row")
+    if args.compare_postgres:
+        for name, result in report.items():
+            print(name, result["environment"][name])
+            _print_report(result)
+    else:
+        _print_report(report)
+
+
+def _print_report(report: dict[str, Any]) -> None:
+    count = report["requests_per_workload"]
+    burst = report["stress"]["burst_size"]
+    print(f"Offline ASGI · simulated provider · {count} measured requests per row")
     print("Workers  Workload       Req/s    p50 ms    p95 ms    p99 ms")
     for profile in report["profiles"]:
         for name, timing in profile["metrics"].items():
@@ -379,7 +442,7 @@ def main() -> None:
                 f"{profile['concurrency']:>7}  {name:<12}{timing['rps']:>8.2f}"
                 f"{timing['p50_ms']:>10.2f}{timing['p95_ms']:>10.2f}{timing['p99_ms']:>10.2f}"
             )
-    print(f"Stress passed · {args.burst} concurrent copies · one order and one capture per Mandate")
+    print(f"Stress passed · {burst} concurrent copies · one order and one capture per Mandate")
     print(f"Lost reply recovered once · {report['stress']['audit_events']} stress events verified")
 
 

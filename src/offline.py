@@ -62,20 +62,21 @@ class OfflineOrders:
 
 @asynccontextmanager
 async def offline_client(
-    database: Path, provider: OfflineOrders
+    database: Path | str, provider: OfflineOrders
 ) -> AsyncIterator[httpx.AsyncClient]:
     """Run in an isolated CLI process after configure_offline, one app lifespan at a time."""
     from src.config import settings
 
     require(settings.RAZORPAY_KEY_ID == "rzp_test_offline", "Offline configuration required")
-    from src.api.dependencies import get_razorpay_client
+    from src.api.dependencies import get_engine, get_razorpay_client
     from src.main import app
 
     # Intercept this SDK session only. The isolated telemetry demo also uses
     # requests for OTLP, on a separate session with no provider credentials.
     sdk: Any = get_razorpay_client()
+    url = f"sqlite:///{database}" if isinstance(database, Path) else database
     with (
-        patch.object(settings, "DATABASE_URL", f"sqlite:///{database}"),
+        patch.object(settings, "DATABASE_URL", url),
         patch.object(sdk.session, "send", new=provider.send),
     ):
         async with (
@@ -87,4 +88,6 @@ async def offline_client(
                 trust_env=False,
             ) as client,
         ):
+            backend = "sqlite" if isinstance(database, Path) else "postgresql"
+            require(get_engine().dialect.name == backend, "Unexpected storage backend")
             yield client

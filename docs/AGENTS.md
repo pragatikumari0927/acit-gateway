@@ -18,6 +18,7 @@ Run `uv run --locked python -m src.demo` for a credential-free example. It uses 
 | Recovery after a lost response | [Reconciliation](../src/services/reconciliation.py) | [Recovery tests](../tests/integration/test_reconciliation.py) |
 | Verified payment events and redelivery | [Webhook handler](../src/main.py) and [application](../src/services/webhook_apply.py) | [Webhook tests](../tests/integration/test_webhooks.py) |
 | SHA-256 chain and verified export | [Audit](../src/services/audit.py) | [Audit tests](../tests/unit/test_audit.py) |
+| PostgreSQL, migrations and cross-engine checks | [Schema](../src/db/schema.py) and [import](../src/migrate.py) | [Operator guide](DATABASES.md), [live tests](../tests/integration/test_postgres.py) and [CI](../.github/workflows/postgres.yml) |
 | SQLite writer scheduling and startup | [Database helpers](../src/db/core.py) | [Concurrent storage tests](../tests/integration/test_sqlite_writers.py) |
 | SQLite backup, restore and loss of the live volume | [Backup CLI](../src/backup.py) and [recovery drill](../src/recovery_drill.py) | [Storage tests](../tests/integration/test_backup.py) and [operator guide](RECOVERY.md) |
 | Offline transaction explorer | [Generator](../src/dashboard.py) and [viewer](../src/static/dashboard.js) | [Snapshot](../tests/integration/test_dashboard.py) and [browser](../tests/browser/dashboard.py) |

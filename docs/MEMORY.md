@@ -123,3 +123,7 @@ Real writer contention and a full database previously produced a generic HTTP 50
 ## SQLite backup and disaster recovery
 
 The [operator commands](RECOVERY.md) take online backups and restore them to new paths using separately retained SHA-256 receipts. The [storage suite](../tests/integration/test_backup.py) checks committed WAL data, competing restores, stale sidecars, schema damage, foreign keys and altered Audit rows. The [offline drill](../src/recovery_drill.py) removes the live directory and verifies both payment redelivery and pending order recovery. Snapshot age limits the recovered state. Post-snapshot activity needs independent reconciliation before checkout resumes.
+
+## PostgreSQL and SQLite
+
+SQLite stays the default. [Migrations](DATABASES.md) preserve unversioned SQLite data and support a verified, one-way import to empty PostgreSQL tables. The [live tests](../tests/integration/test_postgres.py) check concurrent installation, cross-pool Audit ordering, rollback, a blocked capture, revocation, denial and redelivery after a lock timeout. [Docker comparison](BENCHMARKS.md#sqlite-versus-postgresql) runs the same signed workloads on both stores with simulated payments. The SQLite performance regression gate remains independent.

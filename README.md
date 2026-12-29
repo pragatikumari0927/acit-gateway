@@ -2,13 +2,13 @@
 
 [![Tests and Docker](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml)
 
-**A checkout gateway for software agents, built with FastAPI, SQLite and Razorpay test mode.** A User approves ₹199 for one item. What happens if an Agent changes the price, submits twice, or loses the order response?
+**A checkout gateway for software agents, built with FastAPI, SQLite or PostgreSQL, and Razorpay test mode.** A User approves ₹199 for one item. What happens if an Agent changes the price, submits twice, or loses the order response?
 
 ACIT checks the signed cart against the Merchant’s Catalog and the User’s spending limit. It reserves one order per Mandate before contacting Razorpay. A signed webhook confirms payment separately.
 
 The Agent runs outside the gateway and keeps its private signing key. Deterministic Python checks the request. The gateway handles no card details or live funds.
 
-[Transaction explorer](#explore-the-audit-trail) · [Benchmarks](#benchmark-checkout) · [Grafana](#watch-a-recovery-in-grafana) · [Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
+[Transaction explorer](#explore-the-audit-trail) · [Benchmarks](#benchmark-checkout) · [Databases](docs/DATABASES.md) · [Grafana](#watch-a-recovery-in-grafana) · [Architecture](docs/ARCHITECTURE.md) · [HTTP contract](docs/SPEC.md) · [Failure scenarios](#failure-scenarios)
 
 ## Explore the audit trail
 
@@ -64,6 +64,12 @@ The Docker test requires exactly **two provider reads for 64 simultaneous recove
 
 See the [before-and-after measurements](docs/BENCHMARKS.md#sqlite-write-contention) or the [latest Docker runs](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/test.yml?query=branch%3Amain). Add `--json` for raw samples. The provider runs in memory, so these measurements exclude network and Razorpay latency.
 
+## Compare SQLite and PostgreSQL
+
+SQLite remains the default. The [PostgreSQL workflow](https://github.com/pragatikumari0927/acit-gateway/actions/workflows/postgres.yml) runs both engines in Docker at 1, 8, 32 and 64 workers. It records 2,400 request timings and checks that 64 concurrent copies produce the same payment and recovery outcomes on both engines.
+
+[Run the comparison locally](docs/DATABASES.md#compare-both-engines-without-provider-keys) with a disposable server and simulated payments. The [migration guide](docs/DATABASES.md#move-an-existing-sqlite-installation) covers moving a verified SQLite backup to an empty PostgreSQL database.
+
 ## Rehearse database recovery
 
 The [disaster recovery drill](docs/RECOVERY.md) backs up two signed purchases, removes the temporary live database and restores to a fresh file. It checks that a duplicate capture stays ignored and a lost order response can be reconciled without a second order. No Razorpay credentials are needed.
@@ -92,7 +98,7 @@ See the [observability guide](docs/OBSERVABILITY.md) for trace IDs, metrics acce
 
 | What goes wrong | How the gateway responds | Test |
 | --- | --- | --- |
-| Two requests arrive together | A unique SQLite reservation lets one through | [Parallel checkout](tests/integration/test_routes.py) |
+| Two requests arrive together | A unique database reservation lets one through | [Parallel checkout](tests/integration/test_routes.py) |
 | The Agent token expires in the queue | The worker refuses the request and releases the unused reservation | [Expiry at dispatch](tests/unit/test_checkout.py) |
 | The provider may have received a request | The reservation stays in place for manual reconciliation | [Ambiguous timeout](tests/unit/test_checkout.py) |
 | A capture arrives before the order ID is saved | A possible pending match requests redelivery. Only the exact saved ID can update payment state | [Early delivery](tests/integration/test_webhooks.py) |
@@ -142,7 +148,7 @@ response = httpx.post(
 print(response.status_code, response.json())
 ```
 
-The Gateway reads Razorpay twice, first by receipt and then by ID. A verified match restores the mapping and returns `reconciled`. A repeat returns `already_recorded` from SQLite. Neither result confirms payment. A signed webhook still has to arrive.
+The Gateway reads Razorpay twice, first by receipt and then by ID. A verified match restores the mapping and returns `reconciled`. A repeat returns `already_recorded` from the database. Neither result confirms payment. A signed webhook still has to arrive.
 
 If no unique match can be confirmed, the reservation stays blocked. Check the test dashboard before authorizing any new attempt. For a legacy reservation without a saved attempt marker, independently verify the receipt and supply `expected_order_id` as a query parameter. See [reconciliation outcomes](docs/SPEC.md#order-reconciliation) and the [lost-response test](tests/integration/test_reconciliation.py).
 
@@ -177,4 +183,4 @@ uv build
 
 The chaos tests interrupt the Razorpay adapter before dispatch. A confirmed pre-dispatch failure permits one retry. A lost network response could mean that the provider created the order. The gateway keeps the reservation in that case. Use the [recovery endpoint](#recover-a-lost-order-response) before authorizing another attempt.
 
-The [architecture](docs/ARCHITECTURE.md) explains the gates, SQLite transactions and audit limits. See [security guidance](SECURITY.md) for private reporting. ACIT began as a project for the Razorpay AI Buildathon and continues as an independent student project.
+The [architecture](docs/ARCHITECTURE.md) explains the gates, database transactions and audit limits. See [security guidance](SECURITY.md) for private reporting. ACIT began as a project for the Razorpay AI Buildathon and continues as an independent student project.

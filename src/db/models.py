@@ -1,10 +1,11 @@
-"""SQLModel table classes mirroring the existing raw sqlite3 schema.
+"""SQLModel table classes shared by SQLite and PostgreSQL.
 
 Names use `*Row` suffix to avoid clashing with the Pydantic `Mandate` in src/models/mandate.py.
 """
 
 from __future__ import annotations
 
+from sqlalchemy import BigInteger
 from sqlmodel import Field, SQLModel
 
 
@@ -62,7 +63,7 @@ class CheckoutRow(SQLModel, table=True):
     __tablename__ = "checkout_orders"
 
     mandate_id: str = Field(primary_key=True)
-    amount_paise: int
+    amount_paise: int = Field(sa_type=BigInteger)
     order_id: str | None = Field(default=None, unique=True)
 
 
